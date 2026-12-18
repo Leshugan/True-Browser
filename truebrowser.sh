@@ -738,13 +738,32 @@ f = sys.argv[1]; s = open(f).read()
 anchor = "    invoke-super {p0, p1, p2}, Landroid/widget/LinearLayout;->onMeasure(II)V"
 m = s.index(".method public final onMeasure(II)V"); e = s.index(".end method", m)
 assert s[m:e].count(anchor) == 1, "onMeasure anchor not found"
+import glob, re as _re
+def _cls(name):
+    g = glob.glob("code/smali*/%s.smali" % name)
+    return open(g[0]).read() if g else ""
+_lay = "Lorg/chromium/chrome/browser/ntp/NewTabPageLayout;"
+_h = _re.search(r"\.field public (?:synthetic )?(\w+):(L[a-z0-9]+;)", s)          # page holder field
+assert _h, "home page holder field not found"
+HF, HT = _h.group(1), _h.group(2)
+_p = _re.search(r"\.field public (?:synthetic )?(\w+):(L[a-z0-9]+;)", _cls(HT[1:-1]))  # page controller inside the holder
+assert _p, "home page controller field not found"
+PF, PT = _p.group(1), _p.group(2)
+SF = ST = None
+for _f, _t in _re.findall(r"\.field public (?:synthetic )?(\w+):(L[a-z0-9]+;)", _cls(PT[1:-1])):
+    _i = _cls(_t[1:-1])      # the search box object: an interface with a()View and a Rect/Point/View method
+    if ".class public interface abstract" in _i and ".method public abstract a()Landroid/view/View;" in _i \
+       and "Landroid/graphics/Rect;Landroid/graphics/Point;Landroid/view/View;" in _i:
+        SF, ST = _f, _t; break
+assert SF, "home page search box field not found"
+print("search box path:", HF, HT, PF, PT, SF, ST)
 inj = """    # True Browser: hide the search box
-    iget-object v0, p0, Lorg/chromium/chrome/browser/ntp/NewTabPageLayout;->r:Lw2a;
+    iget-object v0, p0, @LAY@->@HF@:@HT@
     if-eqz v0, :tb_search_done
-    iget-object v0, v0, Lw2a;->a:Ld3a;
-    iget-object v0, v0, Ld3a;->A:Lmea;
+    iget-object v0, v0, @HT@->@PF@:@PT@
+    iget-object v0, v0, @PT@->@SF@:@ST@
     if-eqz v0, :tb_search_done
-    invoke-interface {v0}, Lmea;->a()Landroid/view/View;
+    invoke-interface {v0}, @ST@->a()Landroid/view/View;
     move-result-object v0
     if-eqz v0, :tb_search_done
     const/16 v1, 0x8
@@ -785,6 +804,7 @@ inj = """    # True Browser: hide the search box
     invoke-virtual {p0, v1}, Landroid/view/View;->setMinimumHeight(I)V
     :tb_height_done
 """
+inj = inj.replace("@LAY@", _lay).replace("@HF@", HF).replace("@HT@", HT).replace("@PF@", PF).replace("@PT@", PT).replace("@SF@", SF).replace("@ST@", ST)
 i = s.index(anchor, m)
 s = s[:i] + inj + s[i:]
 open(f, "w").write(s)
@@ -877,7 +897,7 @@ cat > $CD/tb/CloseAllItem.smali <<SMEOF
 .end method
 SMEOF
 # the menu action handler of the activity, e.g. R2(IZLandroid/os/Bundle;Lpo9;)Z
-ACTION=$(awk -v id="$CLOSE_ID" '/^\.method/{h=$0} index($0, "const v3, " id){print h; exit}' "$C" | awk '{print $NF}')
+ACTION=$(awk -v id="$CLOSE_ID" '/^\.method/{h=$0} $0 ~ ("const v[0-9]+, " id "$"){print h; exit}' "$C" | awk '{print $NF}')
 case "$ACTION" in *"(IZLandroid/os/Bundle;"*")Z") ;; *) echo "close-all: unexpected handler '$ACTION'"; exit 1;; esac
 echo "close-all: handler $ACTION"
 # crash catcher: on a crash the error text goes to the clipboard (paste it to Claude)
@@ -1199,43 +1219,27 @@ if [ -n "$TB_STATUS_TAG" ]; then
 .end method
 SMEOF
 fi
-# address bar visible on the home page: the page says "search provider has a logo" -> false,
-# so the browser stops treating the (removed) search box on the page as the address bar
-NTPF=$(grep -rl '^\.field .* G:Ld3a;' code/smali* | head -1)
-NTPC=$(basename "$NTPF" .smali)
-python3 - "$NTPC" code <<'NTEOF'
-import os, re, sys
-cls, root = sys.argv[1], sys.argv[2]
-pat = re.compile(r"^(\s*)iput-boolean (v\d+|p\d+), (\S+), L%s;->(K|L):Z$" % re.escape(cls), re.M)
-n = 0; dirs = set()
-for d, _, fs in os.walk(root):
-    for f in fs:
-        if not f.endswith(".smali"): continue
-        path = os.path.join(d, f); s = open(path).read()
-        if ("L%s;->" % cls) not in s: continue
-        s2, k = pat.subn(lambda m: "%s# True Browser: no logo -> address bar shown on the home page\n%sconst/4 %s, 0x0\n%s" % (m.group(1), m.group(1), m.group(2), m.group(0)), s)
-        if k:
-            open(path, "w").write(s2); n += k
-            dirs.add(path.split(os.sep)[1])
-print("home page logo flags forced off:", n, "in", sorted(dirs))
-open("ntp_dirs.txt", "w").write(" ".join("code/" + x for x in sorted(dirs)))
-assert n > 0, "home page logo flags not found"
-NTEOF
-KEEP="$KEEP $(cat ntp_dirs.txt)"
 # extension files (.crx): no "this type of file can harm your device" question - answered "save" at once
 # (the helper's own window already asked Save / Cancel / Install)
 DGB=$(ls code/smali*/org/chromium/chrome/browser/download/DangerousDownloadDialogBridge.smali | head -1)
 python3 - "$DGB" <<'DGEOF'
-import re, sys
+import glob, re, sys
 f = sys.argv[1]; s = open(f).read()
 sig = ".method public final showDialog(Lorg/chromium/ui/base/WindowAndroid;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;IZ)V"
 m = s.index(sig); e = s.index(".end method", m)
 body = re.sub(r"(?m)^\s*\.line .*$", "", s[m:e])
+# the answer object: new-instance X, then const 0, <init>(B)V, then three fields set (bridge, p2, window) - registers vary by version
 cb = re.search(r"new-instance (\w+), (L\w+;)\s+const/4 (\w+), 0x0\s+invoke-direct \{\1, \3\}, \2-><init>\(B\)V\s+"
-               r"iput-object p0, \1, \2->(\w+):(L[^;]+;)\s+iput-object p2, \1, \2->(\w+):(L[^;]+;)\s+"
-               r"iput-object p1, \1, \2->(\w+):(L[^;]+;)", body)
+               r"iput-object (\w+), \1, \2->(\w+):(L[^;]+;)\s+iput-object p2, \1, \2->(\w+):(L[^;]+;)\s+"
+               r"iput-object (\w+), \1, \2->(\w+):(L[^;]+;)", body)
 assert cb, "dangerous-file dialog answer not found"
 L = cb.group(2)
+# what the answer takes: a number (1 = keep) in newer versions, yes/no in older ones
+cf = glob.glob("code/smali*/%s.smali" % L[1:-1])[0]; cs = open(cf).read()
+if "check-cast p1, Ljava/lang/Integer;" in cs:
+    yes = "    const/4 v0, 0x1\n    invoke-static {v0}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;\n    move-result-object v0\n"
+else:
+    yes = "    sget-object v0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;\n"
 inj = f"""    # True Browser: .crx -> answered "save" without asking
     if-eqz p3, :tb_ask
     invoke-virtual {{p3}}, Ljava/lang/String;->toLowerCase()Ljava/lang/String;
@@ -1244,28 +1248,29 @@ inj = f"""    # True Browser: .crx -> answered "save" without asking
     invoke-virtual {{v0, v1}}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
     move-result v0
     if-eqz v0, :tb_ask
-    new-instance v8, {L}
+    new-instance v2, {L}
     const/4 v0, 0x0
-    invoke-direct {{v8, v0}}, {L}-><init>(B)V
-    iput-object p0, v8, {L}->{cb.group(4)}:{cb.group(5)}
-    iput-object p2, v8, {L}->{cb.group(6)}:{cb.group(7)}
-    iput-object p1, v8, {L}->{cb.group(8)}:{cb.group(9)}
-    sget-object v0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;
-    invoke-interface {{v8, v0}}, Lorg/chromium/base/Callback;->onResult(Ljava/lang/Object;)V
+    invoke-direct {{v2, v0}}, {L}-><init>(B)V
+    iput-object p0, v2, {L}->{cb.group(5)}:{cb.group(6)}
+    iput-object p2, v2, {L}->{cb.group(7)}:{cb.group(8)}
+    iput-object p1, v2, {L}->{cb.group(10)}:{cb.group(11)}
+{yes}    invoke-interface {{v2, v0}}, Lorg/chromium/base/Callback;->onResult(Ljava/lang/Object;)V
     return-void
     :tb_ask
 """
 li = s.index(".locals", m); le = s.index("\n", li) + 1
+n = int(s[li:le].split()[1])
+assert n >= 3, "not enough registers in showDialog"
 s = s[:le] + inj + s[le:]
 open(f, "w").write(s)
-print("dangerous-file dialog: auto 'save' for .crx via", L)
+print("dangerous-file dialog: auto 'save' for .crx via", L, "answer is", "number" if "Integer" in yes else "yes/no")
 DGEOF
 # settings: the "Sign in" entry is shown even though sign-in is switched off in this build
 SIP=$(ls code/smali*/org/chromium/chrome/browser/sync/settings/SignInPreference.smali | head -1)
 python3 - "$SIP" <<'SIEOF'
 import re, sys
 f = sys.argv[1]; s = open(f).read()
-m = s.index(".method public final m0()V"); e = s.index(".end method", m)
+m = s.rindex(".method ", 0, s.index('"signin.allowed"')); e = s.index(".end method", m)
 body = s[m:e]
 k = body.index('"signin.allowed"')
 mm = re.compile(r"if-nez (\w+), (:cond_\w+)").search(body, k)
@@ -1279,7 +1284,7 @@ SIEOF
 python3 - "$SIP" "$CD" <<'SWEOF'
 import os, re, sys
 f, cd = sys.argv[1], sys.argv[2]; s = open(f).read()
-m = s.index(".method public final m0()V"); e = s.index(".end method", m); body = s[m:e]
+m = s.rindex(".method ", 0, s.index('"signin.allowed"')); e = s.index(".end method", m); body = s[m:e]
 sets = list(re.finditer(r"iput-object (\w+), p0, Landroidx/preference/Preference;->(\w+):(L\w+;)", body))
 assert sets, "sign-in click handler not found"
 last = sets[-1]; field, iface = last.group(2), last.group(3)
@@ -1448,6 +1453,23 @@ open(f, "w").write(s)
 print("toolbar position patched in", f)
 TPEOF
 KEEP="$KEEP $(dirname "$TP")"
+# home page: no tiles of visited sites - the list handed to the page is always empty
+MVB=$(ls code/smali*/org/chromium/chrome/browser/suggestions/mostvisited/MostVisitedSitesBridge.smali | head -1)
+python3 - "$MVB" <<'MVEOF'
+import sys
+f = sys.argv[1]; s = open(f).read()
+m = s.index(".method public final onURLsAvailable(ZLjava/util/List;)V"); e = s.index(".end method", m)
+li = s.index(".locals", m); le = s.index("\n", li) + 1
+assert int(s[li:le].split()[1]) >= 1 and le < e, "onURLsAvailable layout unexpected"
+inj = ("    # True Browser: no visited-site tiles on the home page\n"
+       "    new-instance v0, Ljava/util/ArrayList;\n"
+       "    invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V\n"
+       "    move-object p2, v0\n")
+s = s[:le] + inj + s[le:]
+open(f, "w").write(s)
+print("home page tiles: list always empty")
+MVEOF
+KEEP="$KEEP ${MVB%%/org/*}"
 for d in code/smali*; do case " $KEEP " in *" $d "*) ;; *) rm -rf "$d";; esac; done
 java -Xmx8g -jar apktool.jar b -o code.apk code > codebuild.log 2>&1 || (tail -50 codebuild.log; exit 1)
 REPL=()
