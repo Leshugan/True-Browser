@@ -1421,23 +1421,33 @@ IFACE=$(grep -oE 'invoke-interface \{[^}]*\}, L[a-z0-9]+;->k\(\)Z' "$TPH" | head
   grep -rln 'Lorg/chromium/chrome/browser/download/DownloadDialogBridge;' code/smali* | head -10
 } >> ntp_iface.txt 2>&1 || true
 python3 - "$IFACE" code <<'IFEOF'
-import os, sys
+import glob, os, re, sys
 iface, root = sys.argv[1], sys.argv[2]
+# the toolbar asks the home page "is the address bar inside the page?"; that answer is one check (c() in the page's
+# state object) read through a method of the class implementing the page interface -> found by its shape, not by name
+shape = re.compile(r"iget-object p0, p0, L\w+;->\w+:(L\w+;)\s+invoke-virtual \{p0\}, \1->\w+\(\)(L\w+;)\s+move-result-object p0\s+"
+                   r"if-eqz p0, :cond_0\s+iget-object p0, p0, \2->\w+:(L\w+;)\s+invoke-virtual \{p0\}, \3->(\w+)\(\)Z")
 n = 0; dirs = set()
 for d, _, fs in os.walk(root):
     for f in fs:
         if not f.endswith(".smali"): continue
-        path = os.path.join(d, f); s = open(path).read()
+        s = open(os.path.join(d, f)).read()
         if (".implements %s\n" % iface) not in s: continue
-        i = s.find(".method public final k()Z\n")
-        if i < 0: i = s.find(".method public k()Z\n")
-        if i < 0: continue
-        li = s.index(".locals", i); j = s.index("\n", li) + 1
-        if s[li:j].strip() == ".locals 0":
-            s = s[:li] + ".locals 1\n" + s[j:]; j = s.index("\n", li) + 1
-        s = s[:j] + "    # True Browser: the address bar is never inside the home page\n    const/4 v0, 0x0\n    return v0\n" + s[j:]
-        open(path, "w").write(s); n += 1; dirs.add(path.split(os.sep)[1])
-print("home page 'address bar inside page' answers forced to no:", n, sorted(dirs))
+        body = re.sub(r"(?m)^\s*\.line .*$", "", s)
+        for m in shape.finditer(body):
+            T, name = m.group(3), m.group(4)
+            g = glob.glob(os.path.join(root, "smali*", T[1:-1] + ".smali"))
+            if not g: continue
+            path = g[0]; t = open(path).read()
+            sig = ".method public final %s()Z\n" % name
+            i = t.find(sig)
+            if i < 0 or "# True Browser: the address bar is never inside the home page" in t: continue
+            li = t.index(".locals", i); j = t.index("\n", li) + 1
+            assert int(t[li:j].split()[1]) >= 1, "no free register in the page check"
+            t = t[:j] + "    # True Browser: the address bar is never inside the home page\n    const/4 v0, 0x0\n    return v0\n" + t[j:]
+            open(path, "w").write(t); n += 1; dirs.add(path.split(os.sep)[1])
+assert n, "home page address bar check not found"
+print("home page 'address bar inside page' check forced to no:", n, sorted(dirs))
 open("ntp_dirs2.txt", "w").write(" ".join("code/" + x for x in sorted(dirs)))
 IFEOF
 KEEP="$KEEP $(cat ntp_dirs2.txt)"
