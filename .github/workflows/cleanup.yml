@@ -1,0 +1,28 @@
+name: Clean artifacts
+
+# Manual: Actions -> "Clean artifacts" -> Run workflow.
+# Deletes all artifacts except those of the latest build.
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.id, .created_at, .workflow_run.id] | @tsv' > all.tsv
+          [ -s all.tsv ] || { echo "No artifacts"; exit 0; }
+          KEEP_RUN=$(sort -k2 -r all.tsv | head -1 | cut -f3)
+          echo "Keeping build run $KEEP_RUN"
+          awk -F'\t' -v k="$KEEP_RUN" '$3 != k {print $1}' all.tsv | while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" && echo "Deleted $id"
+          done
