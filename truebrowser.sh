@@ -1769,6 +1769,9 @@ echo "=== code: $KEEP" >> $R
 
 grep -n -A45 'True Browser: hide' "$F" | grep -v '\.line' >> $R
 tail -20 codebuild.log >> $R
+echo "=== signature and alignment of $OUT" >> $R
+$BT/apksigner verify --verbose --print-certs "$OUT" >> $R 2>&1
+$BT/zipalign -c -P 16 -v 4 "$OUT" 2>&1 | tail -4 >> $R
 cat closeall.txt >> $R
 cat ntp_iface.txt >> $R
 wc -c $R
