@@ -1,7 +1,7 @@
-name: Clean artifacts
+name: Clean runs
 
-# Manual: Actions -> "Clean artifacts" -> Run workflow.
-# Deletes all artifacts except those of the latest build.
+# Manual: Actions -> "Clean runs" -> Run workflow.
+# Deletes all runs (with their artifacts) except the latest successful build.
 on:
   workflow_dispatch:
 
@@ -12,17 +12,19 @@ jobs:
   clean:
     runs-on: ubuntu-latest
     steps:
-      - name: Delete old artifacts
+      - name: Delete old runs
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -e
-          gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
-            --jq '.artifacts[] | [.id, .created_at, .workflow_run.id] | @tsv' > all.tsv
-          [ -s all.tsv ] || { echo "No artifacts"; exit 0; }
-          KEEP_RUN=$(sort -k2 -r all.tsv | head -1 | cut -f3)
-          echo "Keeping build run $KEEP_RUN"
-          awk -F'\t' -v k="$KEEP_RUN" '$3 != k {print $1}' all.tsv | while read -r id; do
-            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" && echo "Deleted $id"
+          gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
+            --jq '.workflow_runs[] | [.id, .created_at, .status, .conclusion] | @tsv' \
+            | grep -v "^$GITHUB_RUN_ID	" | sort -t$'\t' -k2 -r > all.tsv || true
+          [ -s all.tsv ] || { echo "No runs"; exit 0; }
+          KEEP=$(awk -F'\t' '$4=="success"{print $1; exit}' all.tsv)
+          [ -n "$KEEP" ] || KEEP=$(head -1 all.tsv | cut -f1)
+          echo "Keeping run $KEEP"
+          awk -F'\t' -v k="$KEEP" '$1 != k && $3 == "completed" {print $1}' all.tsv | while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "Deleted $id" || echo "Skipped $id"
           done
