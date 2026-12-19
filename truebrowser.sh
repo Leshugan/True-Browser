@@ -69,6 +69,7 @@ ATTR = {  # android attribute resource ids
     "layout_gravity": 0x010100B3,
     "layout_width": 0x010100F4,
     "layout_height": 0x010100F5,
+    "layout_margin": 0x010100F6,
     "layout_marginTop": 0x010100F8,
     "layout_marginBottom": 0x010100FA,
     "rotation": 0x01010326,
@@ -434,7 +435,7 @@ ID_PS = res_id("id", "pane_switcher")
 GRAVITY_CENTER = 0x11
 GRAVITY_BOTTOM_CENTER = 0x51
 GRAVITY_START_CV = 0x00800013
-T_DIMENSION, DP16, DP48, DP112 = 0x05, (16 << 8) | 1, (48 << 8) | 1, (112 << 8) | 1
+T_DIMENSION, DP16, DP48, DP72, DP112 = 0x05, (16 << 8) | 1, (48 << 8) | 1, (72 << 8) | 1, (112 << 8) | 1
 ID_MBC = res_id("id", "menu_button_container")
 _m = re.search(r'type="id" name="location_bar_status_icon" id="(0x[0-9a-f]+)"', pub)
 ID_STATUS = int(_m.group(1), 16) if _m else None
@@ -460,6 +461,26 @@ def patch_layouts(zin):
     ntp = {"bottom": 0, "tiles": 0}
     found_ext = []
     hub_lines = []
+    # the picture of the "inactive tabs" card: reused for the square in the toolbar
+    ICON_REF = None
+    ID_START = res_id("id", "start_image")
+    for info in zin.infolist():
+        n = info.filename
+        if not (n.startswith("res/") and n.endswith(".xml")):
+            continue
+        d = zin.read(n)
+        if d[:2] != b"\x03\x00" or not (b"ArchivedTabsCardView" in d or "ArchivedTabsCardView".encode("utf-16le") in d):
+            continue
+        try:
+            xa = AXML(d)
+        except Exception:
+            continue
+        for nd, _ in xa.elements():
+            if el_id(xa, nd) == ID_START and xa.get(nd, "src") is not None:
+                ICON_REF = xa.get(nd, "src").data
+    print("inactive tabs icon:", hex(ICON_REF) if ICON_REF else None)
+    if not ICON_REF:
+        die("inactive tabs card picture not found")
     if "--no-toolbar" not in OPTS:
         found["toolbar"] = 0
     for info in zin.infolist():
@@ -487,6 +508,12 @@ def patch_layouts(zin):
             x.set(root, "rotation", T_FLOAT, ROT180)
             x.set(root, "layoutDirection", T_INT_DEC, LTR)
             found["card"] += 1; mod = True
+        elif tag.endswith(".ArchivedTabsCardView"):
+            # the "inactive tabs" strip is not shown in the list: its place is the square in the toolbar
+            x.set(root, "visibility", T_INT_DEC, 2)
+            x.set(root, "layout_height", T_DIMENSION, 0)
+            x.drop(root, "layout_margin")
+            print("inactive tabs strip hidden: %s" % n); mod = True
         elif re.search(r"\.tab_management\.\w*(Message|Card)\w*View$", tag) or re.search(r"\.tab_ui\.\w*(Message|Card)\w*View$", tag):
             # other cards in the (upside-down) tab grid: notices like "inactive tabs" - turned back too
             x.set(root, "rotation", T_FLOAT, ROT180)
@@ -545,6 +572,19 @@ def patch_layouts(zin):
             x.retag(b, "tb.CloseAllButton")
             x.set_str(b, "contentDescription", "Закрыть все вкладки")
             print("toolbar %s: close-all button added" % n)
+            # square with the number of inactive tabs, right of the close-all button (shown by the code only when there are some)
+            ib = x.clone_first_child(menu, tac)
+            for a_ in ("id", "tooltipText", "visibility", "src", "layout_marginStart", "background"):
+                x.drop(ib, a_)
+            x.set(ib, "layout_width", T_DIMENSION, DP48)
+            x.set(ib, "layout_height", T_DIMENSION, DP48)
+            x.set(ib, "layout_marginStart", T_DIMENSION, DP72)
+            x.set(ib, "layout_gravity", T_INT_HEX, GRAVITY_START_CV)
+            x.set(ib, "visibility", T_INT_DEC, 2)
+            x.retag(ib, "tb.InactiveButton")
+            x.set(ib, "src", T_REFERENCE, ICON_REF)
+            x.set_str(ib, "contentDescription", "Неактивные вкладки")
+            print("toolbar %s: inactive tabs square added" % n)
             found["toolbar"] += 1; mod = True
         if tag.endswith("ntp.NewTabPageLayout"):
             # home page content sits at the bottom (the code makes the page as tall as the screen)
@@ -1125,6 +1165,207 @@ cat > $CD/tb/CloseAllButton.smali <<SMEOF
 .end method
 SMEOF
 echo "close-all: id $CLOSE_ID, button based on $SUPER, code in $CD"
+
+# inactive tabs: the number and the "open" action are taken from the (hidden) strip and shown on a square in the toolbar
+cat > $CD/tb/Inactive.smali <<SMEOF
+.class public Ltb/Inactive;
+.super Ljava/lang/Object;
+
+.field public static count:I
+.field public static click:Ljava/lang/Runnable;
+.field public static btn:Ltb/InactiveButton;
+
+.method public static setCount(I)V
+    .locals 1
+    sput p0, Ltb/Inactive;->count:I
+    sget-object v0, Ltb/Inactive;->btn:Ltb/InactiveButton;
+    if-eqz v0, :done
+    :s_try
+    invoke-virtual {v0}, Ltb/InactiveButton;->update()V
+    :s_end
+    .catch Ljava/lang/Throwable; {:s_try .. :s_end} :done
+    :done
+    return-void
+.end method
+
+.method public static setClick(Ljava/lang/Runnable;)V
+    .locals 0
+    sput-object p0, Ltb/Inactive;->click:Ljava/lang/Runnable;
+    return-void
+.end method
+SMEOF
+cat > $CD/tb/InactiveButton.smali <<SMEOF
+.class public Ltb/InactiveButton;
+.super $SUPER;
+.implements Landroid/view/View\$OnClickListener;
+
+.method public constructor <init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    .locals 0
+    invoke-direct {p0, p1, p2}, $SUPER;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    invoke-virtual {p0, p0}, Landroid/view/View;->setOnClickListener(Landroid/view/View\$OnClickListener;)V
+    sput-object p0, Ltb/Inactive;->btn:Ltb/InactiveButton;
+    invoke-virtual {p0}, Ltb/InactiveButton;->update()V
+    return-void
+.end method
+
+.method public update()V
+    .locals 2
+    sget v0, Ltb/Inactive;->count:I
+    if-lez v0, :hide
+    const/4 v1, 0x0
+    goto :set
+    :hide
+    const/16 v1, 0x8
+    :set
+    invoke-virtual {p0, v1}, Landroid/view/View;->setVisibility(I)V
+    invoke-virtual {p0}, Landroid/view/View;->invalidate()V
+    return-void
+.end method
+
+.method public onClick(Landroid/view/View;)V
+    .locals 1
+    :c_try
+    sget-object v0, Ltb/Inactive;->click:Ljava/lang/Runnable;
+    if-eqz v0, :c_done
+    invoke-interface {v0}, Ljava/lang/Runnable;->run()V
+    :c_done
+    :c_end
+    .catch Ljava/lang/Throwable; {:c_try .. :c_end} :c_fail
+    return-void
+    :c_fail
+    return-void
+.end method
+
+# the picture comes from the layout; on top: a faint rounded square behind it and the number in a circle in the corner
+.method protected onDraw(Landroid/graphics/Canvas;)V
+    .locals 12
+    invoke-super {p0, p1}, $SUPER;->onDraw(Landroid/graphics/Canvas;)V
+    :d_try
+    sget v11, Ltb/Inactive;->count:I
+    if-lez v11, :d_done
+    new-instance v0, Landroid/graphics/Paint;
+    const/4 v1, 0x1
+    invoke-direct {v0, v1}, Landroid/graphics/Paint;-><init>(I)V
+    invoke-virtual {p0}, Landroid/widget/ImageView;->getImageTintList()Landroid/content/res/ColorStateList;
+    move-result-object v1
+    const v2, -0x1f2f38
+    if-eqz v1, :t_done
+    invoke-virtual {p0}, Landroid/view/View;->getDrawableState()[I
+    move-result-object v3
+    invoke-virtual {v1, v3, v2}, Landroid/content/res/ColorStateList;->getColorForState([II)I
+    move-result v2
+    :t_done
+    invoke-virtual {p0}, Landroid/view/View;->getResources()Landroid/content/res/Resources;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v1
+    iget v10, v1, Landroid/util/DisplayMetrics;->density:F
+    invoke-virtual {p0}, Landroid/view/View;->getWidth()I
+    move-result v5
+    int-to-float v5, v5
+    invoke-virtual {p0}, Landroid/view/View;->getHeight()I
+    move-result v6
+    int-to-float v6, v6
+    invoke-static {v5, v6}, Ljava/lang/Math;->min(FF)F
+    move-result v7
+    const v1, 0x3f570a3d
+    mul-float/2addr v7, v1
+    const v1, 0x3f000000
+    mul-float v8, v5, v1
+    mul-float v9, v6, v1
+    mul-float/2addr v7, v1
+    sub-float v4, v8, v7
+    sub-float v3, v9, v7
+    add-float v6, v8, v7
+    add-float v1, v9, v7
+    new-instance v8, Landroid/graphics/RectF;
+    invoke-direct {v8, v4, v3, v6, v1}, Landroid/graphics/RectF;-><init>(FFFF)V
+    const v1, 0x3f0f5c29
+    mul-float/2addr v7, v1
+    invoke-virtual {v0, v2}, Landroid/graphics/Paint;->setColor(I)V
+    const/16 v1, 0x1c
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setAlpha(I)V
+    invoke-virtual {p1, v8, v7, v7, v0}, Landroid/graphics/Canvas;->drawRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V
+    const/16 v1, 0xff
+    invoke-virtual {v0, v2}, Landroid/graphics/Paint;->setColor(I)V
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setAlpha(I)V
+    const/high16 v1, 0x41100000
+    mul-float v7, v1, v10
+    const/high16 v1, 0x40000000
+    mul-float/2addr v1, v10
+    sub-float v8, v5, v7
+    sub-float/2addr v8, v1
+    add-float v9, v7, v1
+    invoke-virtual {p1, v8, v9, v7, v0}, Landroid/graphics/Canvas;->drawCircle(FFFLandroid/graphics/Paint;)V
+    invoke-static {v2}, Landroid/graphics/Color;->luminance(I)F
+    move-result v1
+    const/high16 v3, 0x3f000000
+    const/4 v4, -0x1
+    cmpg-float v1, v1, v3
+    if-ltz v1, :txt_color
+    const/high16 v4, -0x1000000
+    :txt_color
+    invoke-virtual {v0, v4}, Landroid/graphics/Paint;->setColor(I)V
+    sget-object v1, Landroid/graphics/Paint\$Align;->CENTER:Landroid/graphics/Paint\$Align;
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setTextAlign(Landroid/graphics/Paint\$Align;)V
+    sget-object v1, Landroid/graphics/Typeface;->DEFAULT_BOLD:Landroid/graphics/Typeface;
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setTypeface(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;
+    const/high16 v1, 0x41300000
+    mul-float/2addr v1, v10
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setTextSize(F)V
+    const v3, 0x3eb33333
+    mul-float/2addr v1, v3
+    add-float/2addr v9, v1
+    invoke-static {v11}, Ljava/lang/Integer;->toString(I)Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {p1, v4, v8, v9, v0}, Landroid/graphics/Canvas;->drawText(Ljava/lang/String;FFLandroid/graphics/Paint;)V
+    :d_done
+    :d_end
+    .catch Ljava/lang/Throwable; {:d_try .. :d_end} :d_fail
+    return-void
+    :d_fail
+    return-void
+.end method
+SMEOF
+
+# hooks: the strip's binder passes the number and the click action on; every place that sets the number does too
+python3 - code "$CD" <<'INEOF'
+import glob, os, re, sys
+CDIR = sys.argv[2]
+S = r"\s+(?:\.line \d+\s+)*"
+files = glob.glob("code/smali*/*.smali")
+texts = {}
+def txt(f):
+    if f not in texts: texts[f] = open(f).read()
+    return texts[f]
+binder = [f for f in files if "ArchivedTabsCardView;->t:Landroid/widget/TextView;" in txt(f) and "setOnClickListener" in txt(f)]
+assert len(binder) == 1, "inactive tabs binder not found: %s" % binder
+bf = binder[0]; s = txt(bf)
+K = re.search(r"sget-object p0, L(\w+);->a:L\w+;", s).group(1)
+s, n1 = re.subn(r"(invoke-virtual \{p1, p0\}, Lorg/chromium/ui/modelutil/PropertyModel;->\w+\(L\w+;\)I" + S + r"move-result p0" + S + r")(invoke-virtual \{p2\}, Landroid/view/View;->getResources\(\))",
+                r"\1invoke-static {p0}, Ltb/Inactive;->setCount(I)V\n    \2", s)
+s, n2 = re.subn(r"(check-cast p0, Ljava/lang/Runnable;)(" + S + r")(invoke-virtual \{p2\}, Ljava/lang/Object;->getClass\(\))",
+                r"\1\n    invoke-static {p0}, Ltb/Inactive;->setClick(Ljava/lang/Runnable;)V\2\3", s)
+assert n1 == 1 and n2 == 1, "inactive tabs binder layout unexpected: %d %d" % (n1, n2)
+open(bf, "w").write(s)
+dirs = {bf.split("/")[1]}; cnt = 0
+pat = re.compile(r"(sget-object (\w+), L%s;->a:L\w+;" % K + S + r"invoke-virtual \{\w+, \2, (\w+)\}, Lorg/chromium/ui/modelutil/PropertyModel;->q\(L\w+;I\)V)")
+for f in files:
+    t = txt(f) if f != bf else s
+    if ("L%s;->a:" % K) not in t or "->q(" not in t: continue
+    t2, k = pat.subn(r"\1\n    invoke-static {\3}, Ltb/Inactive;->setCount(I)V", t)
+    if k:
+        open(f, "w").write(t2); cnt += k; dirs.add(f.split("/")[1])
+assert cnt >= 2, "places that set the inactive tabs number not found: %d" % cnt
+print("inactive tabs: binder %s, number set in %d places" % (bf, cnt))
+# the main code file has no room for new method references: the changed classes move to the extra code file
+moved = [f for f in files if "Ltb/Inactive;" in open(f).read()]
+for f in moved:
+    os.rename(f, os.path.join(CDIR, os.path.basename(f)))
+print("moved to the extra code file:", [os.path.basename(f) for f in moved])
+open("inact_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
+INEOF
+KEEP="$KEEP $(cat inact_dirs.txt)"
 # address bar icon: the search engine / site picture is drawn inside a circle
 TB_STATUS_TAG=$(python3 - <<'STEOF'
 import re, sys, zipfile
