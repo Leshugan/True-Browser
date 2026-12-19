@@ -70,6 +70,7 @@ ATTR = {  # android attribute resource ids
     "layout_width": 0x010100F4,
     "layout_height": 0x010100F5,
     "layout_margin": 0x010100F6,
+    "layout_weight": 0x01010181,
     "layout_marginTop": 0x010100F8,
     "layout_marginBottom": 0x010100FA,
     "rotation": 0x01010326,
@@ -405,6 +406,7 @@ OLD_PKG = "io.github.jqssun.helium"
 NEW_PKG = "leshugan.truebrowser"
 APP_NAME = "True Browser"
 ROT180 = struct.unpack("<I", struct.pack("<f", 180.0))[0]
+ONE_F = struct.unpack("<I", struct.pack("<f", 1.0))[0]
 MATCH_PARENT, WRAP_CONTENT, GRAVITY_BOTTOM = 0xFFFFFFFF, 0xFFFFFFFE, 0x50
 RTL, LTR = 1, 0
 T_BOOLEAN, TRUE = 0x12, 0xFFFFFFFF
@@ -429,13 +431,15 @@ ID_TLRV = res_id("id", "tab_list_recycler_view")
 ID_HPHC = res_id("id", "hub_pane_host_container")
 ID_HMC = res_id("id", "hub_main_container")
 ID_TAC = res_id("id", "toolbar_action_container")
+ID_SB = res_id("id", "search_box")
+ID_LOUPE = res_id("id", "search_loupe")
 ID_TAB = res_id("id", "toolbar_action_button")
 ID_PSC = res_id("id", "pane_switcher_card")
 ID_PS = res_id("id", "pane_switcher")
 GRAVITY_CENTER = 0x11
 GRAVITY_BOTTOM_CENTER = 0x51
 GRAVITY_START_CV = 0x00800013
-T_DIMENSION, DP16, DP48, DP72, DP112 = 0x05, (16 << 8) | 1, (48 << 8) | 1, (72 << 8) | 1, (112 << 8) | 1
+T_DIMENSION, DP8, DP16, DP48, DP56, DP72 = 0x05, (8 << 8) | 1, (16 << 8) | 1, (48 << 8) | 1, (56 << 8) | 1, (72 << 8) | 1
 ID_MBC = res_id("id", "menu_button_container")
 _m = re.search(r'type="id" name="location_bar_status_icon" id="(0x[0-9a-f]+)"', pub)
 ID_STATUS = int(_m.group(1), 16) if _m else None
@@ -462,14 +466,14 @@ def patch_layouts(zin):
     found_ext = []
     hub_lines = []
     # the picture of the "inactive tabs" card: reused for the square in the toolbar
-    ICON_REF = None
+    ICON_REF = LOUPE_REF = None
     ID_START = res_id("id", "start_image")
     for info in zin.infolist():
         n = info.filename
         if not (n.startswith("res/") and n.endswith(".xml")):
             continue
         d = zin.read(n)
-        if d[:2] != b"\x03\x00" or not (b"ArchivedTabsCardView" in d or "ArchivedTabsCardView".encode("utf-16le") in d):
+        if d[:2] != b"\x03\x00" or not any(k.encode() in d or k.encode("utf-16le") in d for k in ("ArchivedTabsCardView", "HubToolbarView")):
             continue
         try:
             xa = AXML(d)
@@ -478,9 +482,11 @@ def patch_layouts(zin):
         for nd, _ in xa.elements():
             if el_id(xa, nd) == ID_START and xa.get(nd, "src") is not None:
                 ICON_REF = xa.get(nd, "src").data
+            if el_id(xa, nd) == ID_LOUPE and xa.get(nd, "src") is not None:
+                LOUPE_REF = xa.get(nd, "src").data
     print("inactive tabs icon:", hex(ICON_REF) if ICON_REF else None)
-    if not ICON_REF:
-        die("inactive tabs card picture not found")
+    if not ICON_REF or not LOUPE_REF:
+        die("inactive tabs card or search loupe picture not found")
     if "--no-toolbar" not in OPTS:
         found["toolbar"] = 0
     for info in zin.infolist():
@@ -523,12 +529,12 @@ def patch_layouts(zin):
             c = i = 0
             for nd, parent in els:
                 if el_id(x, nd) == ID_HPHC and x.rename_attr(nd, "layout_marginTop", "layout_marginBottom"):
-                    # room for the whole bottom toolbar: the row of buttons (56dp) + the "search tabs" row (40dp + 2 x 8dp)
-                    x.set(nd, "layout_marginBottom", T_DIMENSION, DP112)
+                    # tabs end right above the row of buttons (56dp); the search field is at the top, not in this row
+                    x.set(nd, "layout_marginBottom", T_DIMENSION, DP56)
                     c += 1
                 if x.tag(nd) == "include" and parent is not None and el_id(x, parent) == ID_HMC:
                     x.set(nd, "layout_width", T_INT_DEC, MATCH_PARENT)
-                    x.set(nd, "layout_height", T_INT_DEC, WRAP_CONTENT)
+                    x.set(nd, "layout_height", T_INT_DEC, MATCH_PARENT)
                     x.set(nd, "layout_gravity", T_INT_HEX, GRAVITY_BOTTOM)
                     i += 1
             if c != 1 or i != 1:
@@ -585,6 +591,35 @@ def patch_layouts(zin):
             x.set(ib, "src", T_REFERENCE, ICON_REF)
             x.set_str(ib, "contentDescription", "Неактивные вкладки")
             print("toolbar %s: inactive tabs square added" % n)
+            # loupe right of "+": shows the search field at the top
+            sl = x.clone_first_child(menu, tac)
+            for a_ in ("id", "tooltipText", "visibility", "src", "layout_marginStart", "background"):
+                x.drop(sl, a_)
+            x.set(sl, "layout_width", T_DIMENSION, DP48)
+            x.set(sl, "layout_height", T_DIMENSION, DP48)
+            x.set(sl, "layout_marginStart", T_DIMENSION, DP8)
+            x.set(sl, "layout_gravity", T_INT_HEX, GRAVITY_CENTER)
+            x.retag(sl, "tb.SearchButton")
+            x.set(sl, "src", T_REFERENCE, LOUPE_REF)
+            x.set_str(sl, "contentDescription", "Поиск по вкладкам")
+            x.move_after(sl, btn)
+            # the toolbar layer covers the screen: search field (semi-transparent, shown by the loupe) on top, buttons at the bottom
+            hub_el = byid[ID_TAC][1]
+            if ID_SB not in byid:
+                die("toolbar %s: no search field" % n)
+            sbx = byid[ID_SB][0]
+            sp = x.clone_first_child(menu, tac)
+            for a_ in ("id", "tooltipText", "visibility", "src", "layout_marginStart", "background", "contentDescription", "layout_gravity", "gravity"):
+                x.drop(sp, a_)
+            x.retag(sp, "Space")
+            x.set(sp, "layout_width", T_INT_DEC, MATCH_PARENT)
+            x.set(sp, "layout_height", T_DIMENSION, 0)
+            x.set(sp, "layout_weight", T_FLOAT, ONE_F)
+            x.set(hub_el, "layout_height", T_INT_DEC, MATCH_PARENT)
+            x.move_after_start(sp, hub_el)
+            x.move_after_start(sbx, hub_el)
+            x.retag(sbx, "tb.SearchBox")
+            print("toolbar %s: loupe added, search field moved to the top" % n)
             found["toolbar"] += 1; mod = True
         if tag.endswith("ntp.NewTabPageLayout"):
             # home page content sits at the bottom (the code makes the page as tall as the screen)
@@ -1320,6 +1355,155 @@ cat > $CD/tb/InactiveButton.smali <<SMEOF
     move-result-object v4
     invoke-virtual {p1, v4, v8, v9, v0}, Landroid/graphics/Canvas;->drawText(Ljava/lang/String;FFLandroid/graphics/Paint;)V
     :d_done
+    :d_end
+    .catch Ljava/lang/Throwable; {:d_try .. :d_end} :d_fail
+    return-void
+    :d_fail
+    return-void
+.end method
+SMEOF
+
+# search: the loupe button shows the search field (at the top, semi-transparent) and opens the search in it
+cat > $CD/tb/Search.smali <<SMEOF
+.class public Ltb/Search;
+.super Ljava/lang/Object;
+
+.field public static open:Z
+.field public static box:Ltb/SearchBox;
+
+.method public static toggle()V
+    .locals 3
+    sget-boolean v0, Ltb/Search;->open:Z
+    const/4 v1, 0x1
+    xor-int/2addr v0, v1
+    sput-boolean v0, Ltb/Search;->open:Z
+    sget-object v1, Ltb/Search;->box:Ltb/SearchBox;
+    if-eqz v1, :done
+    if-eqz v0, :hide
+    const/4 v2, 0x0
+    invoke-virtual {v1, v2}, Ltb/SearchBox;->setVisibility(I)V
+    invoke-virtual {v1}, Landroid/view/View;->performClick()Z
+    goto :done
+    :hide
+    const/16 v2, 0x8
+    invoke-virtual {v1, v2}, Ltb/SearchBox;->setVisibility(I)V
+    :done
+    return-void
+.end method
+SMEOF
+cat > $CD/tb/SearchBox.smali <<SMEOF
+.class public Ltb/SearchBox;
+.super Landroid/widget/LinearLayout;
+
+.method public constructor <init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    .locals 1
+    invoke-direct {p0, p1, p2}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    sput-object p0, Ltb/Search;->box:Ltb/SearchBox;
+    const/high16 v0, 0x3f800000
+    invoke-virtual {p0, v0}, Ltb/SearchBox;->setAlpha(F)V
+    return-void
+.end method
+
+# hidden until the loupe is pressed, whatever the code asks
+.method public setVisibility(I)V
+    .locals 1
+    sget-boolean v0, Ltb/Search;->open:Z
+    if-nez v0, :go
+    const/16 p1, 0x8
+    :go
+    invoke-super {p0, p1}, Landroid/widget/LinearLayout;->setVisibility(I)V
+    return-void
+.end method
+
+# semi-transparent: tabs are visible under the field
+.method public setAlpha(F)V
+    .locals 1
+    const v0, 0x3f4ccccd
+    mul-float/2addr p1, v0
+    invoke-super {p0, p1}, Landroid/widget/LinearLayout;->setAlpha(F)V
+    return-void
+.end method
+
+# the tab switcher went away: next time the field is hidden again
+.method public onVisibilityAggregated(Z)V
+    .locals 1
+    invoke-super {p0, p1}, Landroid/widget/LinearLayout;->onVisibilityAggregated(Z)V
+    if-nez p1, :done
+    invoke-virtual {p0}, Landroid/view/View;->getVisibility()I
+    move-result v0
+    if-nez v0, :done
+    const/4 v0, 0x0
+    sput-boolean v0, Ltb/Search;->open:Z
+    :done
+    return-void
+.end method
+SMEOF
+cat > $CD/tb/SearchButton.smali <<SMEOF
+.class public Ltb/SearchButton;
+.super $SUPER;
+.implements Landroid/view/View\$OnClickListener;
+
+.method public constructor <init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    .locals 0
+    invoke-direct {p0, p1, p2}, $SUPER;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    invoke-virtual {p0, p0}, Landroid/view/View;->setOnClickListener(Landroid/view/View\$OnClickListener;)V
+    return-void
+.end method
+
+.method public onClick(Landroid/view/View;)V
+    .locals 0
+    :c_try
+    invoke-static {}, Ltb/Search;->toggle()V
+    :c_end
+    .catch Ljava/lang/Throwable; {:c_try .. :c_end} :c_fail
+    return-void
+    :c_fail
+    return-void
+.end method
+
+# a faint rounded square behind the picture, like on the other buttons
+.method protected onDraw(Landroid/graphics/Canvas;)V
+    .locals 12
+    invoke-super {p0, p1}, $SUPER;->onDraw(Landroid/graphics/Canvas;)V
+    :d_try
+    new-instance v0, Landroid/graphics/Paint;
+    const/4 v1, 0x1
+    invoke-direct {v0, v1}, Landroid/graphics/Paint;-><init>(I)V
+    invoke-virtual {p0}, Landroid/widget/ImageView;->getImageTintList()Landroid/content/res/ColorStateList;
+    move-result-object v1
+    const v2, -0x1f2f38
+    if-eqz v1, :t_done
+    invoke-virtual {p0}, Landroid/view/View;->getDrawableState()[I
+    move-result-object v3
+    invoke-virtual {v1, v3, v2}, Landroid/content/res/ColorStateList;->getColorForState([II)I
+    move-result v2
+    :t_done
+    invoke-virtual {p0}, Landroid/view/View;->getWidth()I
+    move-result v5
+    int-to-float v5, v5
+    invoke-virtual {p0}, Landroid/view/View;->getHeight()I
+    move-result v6
+    int-to-float v6, v6
+    invoke-static {v5, v6}, Ljava/lang/Math;->min(FF)F
+    move-result v7
+    const v1, 0x3f570a3d
+    mul-float/2addr v7, v1
+    const v1, 0x3f000000
+    mul-float v8, v5, v1
+    mul-float v9, v6, v1
+    mul-float/2addr v7, v1
+    sub-float v4, v8, v7
+    sub-float v3, v9, v7
+    add-float v6, v8, v7
+    add-float v1, v9, v7
+    new-instance v8, Landroid/graphics/RectF;
+    invoke-direct {v8, v4, v3, v6, v1}, Landroid/graphics/RectF;-><init>(FFFF)V
+    const v1, 0x3f0f5c29
+    mul-float/2addr v7, v1
+    invoke-virtual {v0, v2}, Landroid/graphics/Paint;->setColor(I)V
+    const/16 v1, 0x1c
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setAlpha(I)V
+    invoke-virtual {p1, v8, v7, v7, v0}, Landroid/graphics/Canvas;->drawRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V
     :d_end
     .catch Ljava/lang/Throwable; {:d_try .. :d_end} :d_fail
     return-void
