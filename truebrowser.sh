@@ -434,7 +434,7 @@ ID_PS = res_id("id", "pane_switcher")
 GRAVITY_CENTER = 0x11
 GRAVITY_BOTTOM_CENTER = 0x51
 GRAVITY_START_CV = 0x00800013
-T_DIMENSION, DP16, DP48 = 0x05, (16 << 8) | 1, (48 << 8) | 1
+T_DIMENSION, DP16, DP48, DP112 = 0x05, (16 << 8) | 1, (48 << 8) | 1, (112 << 8) | 1
 ID_MBC = res_id("id", "menu_button_container")
 _m = re.search(r'type="id" name="location_bar_status_icon" id="(0x[0-9a-f]+)"', pub)
 ID_STATUS = int(_m.group(1), 16) if _m else None
@@ -496,6 +496,8 @@ def patch_layouts(zin):
             c = i = 0
             for nd, parent in els:
                 if el_id(x, nd) == ID_HPHC and x.rename_attr(nd, "layout_marginTop", "layout_marginBottom"):
+                    # room for the whole bottom toolbar: the row of buttons (56dp) + the "search tabs" row (40dp + 2 x 8dp)
+                    x.set(nd, "layout_marginBottom", T_DIMENSION, DP112)
                     c += 1
                 if x.tag(nd) == "include" and parent is not None and el_id(x, parent) == ID_HMC:
                     x.set(nd, "layout_width", T_INT_DEC, MATCH_PARENT)
