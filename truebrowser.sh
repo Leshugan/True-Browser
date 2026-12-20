@@ -534,7 +534,7 @@ def patch_layouts(zin):
                     c += 1
                 if x.tag(nd) == "include" and parent is not None and el_id(x, parent) == ID_HMC:
                     x.set(nd, "layout_width", T_INT_DEC, MATCH_PARENT)
-                    x.set(nd, "layout_height", T_INT_DEC, MATCH_PARENT)
+                    x.set(nd, "layout_height", T_INT_DEC, WRAP_CONTENT)
                     x.set(nd, "layout_gravity", T_INT_HEX, GRAVITY_BOTTOM)
                     i += 1
             if c != 1 or i != 1:
@@ -603,23 +603,11 @@ def patch_layouts(zin):
             x.set(sl, "src", T_REFERENCE, LOUPE_REF)
             x.set_str(sl, "contentDescription", "Поиск по вкладкам")
             x.move_after(sl, btn)
-            # the toolbar layer covers the screen: search field (semi-transparent, shown by the loupe) on top, buttons at the bottom
-            hub_el = byid[ID_TAC][1]
+            # the search field is moved to the top and shown by the code (tb.SearchBox)
             if ID_SB not in byid:
                 die("toolbar %s: no search field" % n)
-            sbx = byid[ID_SB][0]
-            sp = x.clone_first_child(menu, tac)
-            for a_ in ("id", "tooltipText", "visibility", "src", "layout_marginStart", "background", "contentDescription", "layout_gravity", "gravity"):
-                x.drop(sp, a_)
-            x.retag(sp, "Space")
-            x.set(sp, "layout_width", T_INT_DEC, MATCH_PARENT)
-            x.set(sp, "layout_height", T_DIMENSION, 0)
-            x.set(sp, "layout_weight", T_FLOAT, ONE_F)
-            x.set(hub_el, "layout_height", T_INT_DEC, MATCH_PARENT)
-            x.move_after_start(sp, hub_el)
-            x.move_after_start(sbx, hub_el)
-            x.retag(sbx, "tb.SearchBox")
-            print("toolbar %s: loupe added, search field moved to the top" % n)
+            x.retag(byid[ID_SB][0], "tb.SearchBox")
+            print("toolbar %s: loupe added, search field is tb.SearchBox" % n)
             found["toolbar"] += 1; mod = True
         if tag.endswith("ntp.NewTabPageLayout"):
             # home page content sits at the bottom (the code makes the page as tall as the screen)
@@ -1306,10 +1294,17 @@ cat > $CD/tb/InactiveButton.smali <<SMEOF
     if-eqz v4, :a_done
     invoke-virtual {v3}, Landroid/view/View;->getRight()I
     move-result v1
+    int-to-float v1, v1
+    invoke-virtual {v3}, Landroid/view/View;->getWidth()I
+    move-result v2
+    int-to-float v2, v2
+    const v5, 0x3daaaaab
+    mul-float/2addr v2, v5
+    sub-float/2addr v1, v2
     invoke-virtual {v4}, Landroid/view/View;->getLeft()I
     move-result v2
-    add-int/2addr v1, v2
-    int-to-float v1, v1
+    int-to-float v2, v2
+    add-float/2addr v1, v2
     const/high16 v2, 0x40000000
     div-float/2addr v1, v2
     invoke-virtual {p0}, Landroid/view/View;->getLeft()I
@@ -1448,6 +1443,7 @@ cat > $CD/tb/Search.smali <<SMEOF
     sget-object v1, Ltb/Search;->box:Ltb/SearchBox;
     if-eqz v1, :done
     if-eqz v0, :hide
+    invoke-virtual {v1}, Ltb/SearchBox;->attachTop()V
     const/4 v2, 0x0
     invoke-virtual {v1, v2}, Ltb/SearchBox;->setVisibility(I)V
     invoke-virtual {v1}, Landroid/view/View;->performClick()Z
@@ -1480,6 +1476,86 @@ cat > $CD/tb/SearchBox.smali <<SMEOF
     const/16 p1, 0x8
     :go
     invoke-super {p0, p1}, Landroid/widget/LinearLayout;->setVisibility(I)V
+    return-void
+.end method
+
+# the field leaves the toolbar and sits at the top of the screen (below the status bar), over the tabs
+.method public attachTop()V
+    .locals 9
+    :t_try
+    invoke-virtual {p0}, Landroid/view/View;->getResources()Landroid/content/res/Resources;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v0
+    iget v1, v0, Landroid/util/DisplayMetrics;->density:F
+    iget v0, v0, Landroid/util/DisplayMetrics;->heightPixels:I
+    int-to-float v0, v0
+    const v2, 0x3f333333
+    mul-float/2addr v0, v2
+    invoke-virtual {p0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+    move-result-object v2
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    :t_loop
+    const/4 v5, 0x6
+    if-ge v4, v5, :t_found
+    instance-of v5, v2, Landroid/widget/FrameLayout;
+    if-eqz v5, :t_next
+    move-object v5, v2
+    check-cast v5, Landroid/view/View;
+    invoke-virtual {v5}, Landroid/view/View;->getHeight()I
+    move-result v6
+    int-to-float v6, v6
+    cmpl-float v6, v6, v0
+    if-ltz v6, :t_next
+    move-object v3, v5
+    goto :t_found
+    :t_next
+    instance-of v5, v2, Landroid/view/View;
+    if-eqz v5, :t_found
+    check-cast v2, Landroid/view/View;
+    invoke-virtual {v2}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+    move-result-object v2
+    add-int/lit8 v4, v4, 0x1
+    goto :t_loop
+    :t_found
+    if-eqz v3, :t_done
+    check-cast v3, Landroid/view/ViewGroup;
+    invoke-virtual {p0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+    move-result-object v5
+    if-ne v5, v3, :t_move
+    goto :t_done
+    :t_move
+    instance-of v6, v5, Landroid/view/ViewGroup;
+    if-eqz v6, :t_done
+    check-cast v5, Landroid/view/ViewGroup;
+    invoke-virtual {v5, p0}, Landroid/view/ViewGroup;->removeView(Landroid/view/View;)V
+    const/high16 v6, 0x41400000
+    mul-float/2addr v6, v1
+    float-to-int v6, v6
+    const/4 v7, 0x0
+    invoke-virtual {p0}, Landroid/view/View;->getRootWindowInsets()Landroid/view/WindowInsets;
+    move-result-object v8
+    if-eqz v8, :t_noinset
+    invoke-static {}, Landroid/view/WindowInsets\$Type;->statusBars()I
+    move-result v7
+    invoke-virtual {v8, v7}, Landroid/view/WindowInsets;->getInsets(I)Landroid/graphics/Insets;
+    move-result-object v8
+    iget v7, v8, Landroid/graphics/Insets;->top:I
+    :t_noinset
+    new-instance v8, Landroid/widget/FrameLayout\$LayoutParams;
+    const/4 v5, -0x1
+    const/4 v0, -0x2
+    const/16 v2, 0x30
+    invoke-direct {v8, v5, v0, v2}, Landroid/widget/FrameLayout\$LayoutParams;-><init>(III)V
+    add-int/2addr v7, v6
+    invoke-virtual {v8, v6, v7, v6, v6}, Landroid/widget/FrameLayout\$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v3, p0, v8}, Landroid/view/ViewGroup;->addView(Landroid/view/View;Landroid/view/ViewGroup\$LayoutParams;)V
+    :t_done
+    :t_end
+    .catch Ljava/lang/Throwable; {:t_try .. :t_end} :t_fail
+    return-void
+    :t_fail
     return-void
 .end method
 
@@ -1619,19 +1695,12 @@ open("inact_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
 INEOF
 KEEP="$KEEP $(cat inact_dirs.txt)"
 
-# tab switcher toolbar: (1) no own background (it now spans the whole screen and would cover the tabs);
-# (2) the code that gives the switcher card FrameLayout params skips itself when the card sits in something else - no start-up crash
+# tab switcher toolbar: the code that gives the switcher card FrameLayout params skips itself when the card sits in something else - no start-up crash
 python3 - code <<'HBEOF'
 import glob, re
 S = r"\s+(?:\.line \d+\s+)*"
 hv = glob.glob("code/smali*/org/chromium/chrome/browser/hub/HubToolbarView.smali")
 assert len(hv) == 1, "HubToolbarView not found"
-t = open(hv[0]).read()
-m = t.index(".method public final onFinishInflate()V"); e = t.index(".end method", m)
-body = t[m:e]
-body2, n = re.subn(r"(iget-object (\w+), p0, Lorg/chromium/chrome/browser/hub/HubToolbarView;->\w+:L\w+;" + S + r")invoke-virtual \{p0, \2\}, Landroid/view/View;->setBackground\(Landroid/graphics/drawable/Drawable;\)V", r"\1", body, count=1)
-assert n == 1, "toolbar background call not found"
-open(hv[0], "w").write(t[:m] + body2 + t[e:])
 dirs = {hv[0].split("/")[1]}
 pat = re.compile(r"(iget-object (\w+), (\w+), Lorg/chromium/chrome/browser/hub/HubToolbarView;->(\w+):Landroid/widget/FrameLayout;" + S +
                  r"invoke-virtual \{\2\}, Landroid/view/View;->getLayoutParams\(\)Landroid/view/ViewGroup\$LayoutParams;" + S +
@@ -1653,7 +1722,7 @@ for f in glob.glob("code/smali*/*.smali"):
     if y != x:
         open(f, "w").write(y); dirs.add(f.split("/")[1])
 assert cnt >= 1, "switcher card layout params code not found"
-print("hub toolbar: own background removed; layout params guard in", cnt, "place(s)")
+print("hub toolbar: layout params guard in", cnt, "place(s)")
 open("hub_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
 HBEOF
 KEEP="$KEEP $(cat hub_dirs.txt)"
