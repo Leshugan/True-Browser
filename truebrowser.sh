@@ -1271,9 +1271,77 @@ cat > $CD/tb/InactiveButton.smali <<SMEOF
     return-void
 .end method
 
+# exactly in the middle between the close-all button and the switcher row (they move when the row changes width)
+.method private align()V
+    .locals 8
+    :a_try
+    invoke-virtual {p0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+    move-result-object v0
+    instance-of v1, v0, Landroid/widget/FrameLayout;
+    if-eqz v1, :a_done
+    check-cast v0, Landroid/view/ViewGroup;
+    invoke-virtual {v0}, Landroid/view/ViewGroup;->getChildCount()I
+    move-result v1
+    const/4 v2, 0x0
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    :a_loop
+    if-ge v2, v1, :a_found
+    invoke-virtual {v0, v2}, Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
+    move-result-object v5
+    instance-of v6, v5, Ltb/CloseAllButton;
+    if-eqz v6, :a_notclose
+    move-object v3, v5
+    goto :a_next
+    :a_notclose
+    if-nez v4, :a_next
+    instance-of v6, v5, Landroid/widget/LinearLayout;
+    if-eqz v6, :a_next
+    move-object v4, v5
+    :a_next
+    add-int/lit8 v2, v2, 0x1
+    goto :a_loop
+    :a_found
+    if-eqz v3, :a_done
+    if-eqz v4, :a_done
+    invoke-virtual {v3}, Landroid/view/View;->getRight()I
+    move-result v1
+    invoke-virtual {v4}, Landroid/view/View;->getLeft()I
+    move-result v2
+    add-int/2addr v1, v2
+    int-to-float v1, v1
+    const/high16 v2, 0x40000000
+    div-float/2addr v1, v2
+    invoke-virtual {p0}, Landroid/view/View;->getLeft()I
+    move-result v5
+    invoke-virtual {p0}, Landroid/view/View;->getWidth()I
+    move-result v6
+    int-to-float v5, v5
+    int-to-float v6, v6
+    div-float/2addr v6, v2
+    add-float/2addr v5, v6
+    sub-float/2addr v1, v5
+    invoke-virtual {p0}, Landroid/view/View;->getTranslationX()F
+    move-result v5
+    sub-float v6, v1, v5
+    invoke-static {v6}, Ljava/lang/Math;->abs(F)F
+    move-result v6
+    const/high16 v7, 0x3f000000
+    cmpg-float v6, v6, v7
+    if-ltz v6, :a_done
+    invoke-virtual {p0, v1}, Landroid/view/View;->setTranslationX(F)V
+    :a_done
+    :a_end
+    .catch Ljava/lang/Throwable; {:a_try .. :a_end} :a_fail
+    return-void
+    :a_fail
+    return-void
+.end method
+
 # the picture comes from the layout; on top: a faint rounded square behind it and the number in a circle in the corner
 .method protected onDraw(Landroid/graphics/Canvas;)V
     .locals 12
+    invoke-virtual {p0}, Ltb/InactiveButton;->align()V
     invoke-super {p0, p1}, $SUPER;->onDraw(Landroid/graphics/Canvas;)V
     :d_try
     sget v11, Ltb/Inactive;->count:I
@@ -1550,6 +1618,45 @@ print("moved to the extra code file:", [os.path.basename(f) for f in moved])
 open("inact_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
 INEOF
 KEEP="$KEEP $(cat inact_dirs.txt)"
+
+# tab switcher toolbar: (1) no own background (it now spans the whole screen and would cover the tabs);
+# (2) the code that gives the switcher card FrameLayout params skips itself when the card sits in something else - no start-up crash
+python3 - code <<'HBEOF'
+import glob, re
+S = r"\s+(?:\.line \d+\s+)*"
+hv = glob.glob("code/smali*/org/chromium/chrome/browser/hub/HubToolbarView.smali")
+assert len(hv) == 1, "HubToolbarView not found"
+t = open(hv[0]).read()
+m = t.index(".method public final onFinishInflate()V"); e = t.index(".end method", m)
+body = t[m:e]
+body2, n = re.subn(r"(iget-object (\w+), p0, Lorg/chromium/chrome/browser/hub/HubToolbarView;->\w+:L\w+;" + S + r")invoke-virtual \{p0, \2\}, Landroid/view/View;->setBackground\(Landroid/graphics/drawable/Drawable;\)V", r"\1", body, count=1)
+assert n == 1, "toolbar background call not found"
+open(hv[0], "w").write(t[:m] + body2 + t[e:])
+dirs = {hv[0].split("/")[1]}
+pat = re.compile(r"(iget-object (\w+), (\w+), Lorg/chromium/chrome/browser/hub/HubToolbarView;->(\w+):Landroid/widget/FrameLayout;" + S +
+                 r"invoke-virtual \{\2\}, Landroid/view/View;->getLayoutParams\(\)Landroid/view/ViewGroup\$LayoutParams;" + S +
+                 r"move-result-object (\w+)" + S + r")check-cast \5, Landroid/widget/FrameLayout\$LayoutParams;"
+                 r"((?:(?!check-cast|\.end method).)*?)(invoke-virtual \{\w+, \5\}, Landroid/view/View;->setLayoutParams\(Landroid/view/ViewGroup\$LayoutParams;\)V)", re.S)
+cnt = 0
+for f in glob.glob("code/smali*/*.smali"):
+    x = open(f).read()
+    if "HubToolbarView;->" not in x or "check-cast" not in x: continue
+    def fix(mm):
+        global cnt
+        rest = mm.group(6)
+        tmp = re.search(r"const (\w+), 0x[0-9a-f]+", rest)
+        assert tmp, "no free register for the layout params guard"
+        cnt += 1
+        return (mm.group(1) + "instance-of %s, %s, Landroid/widget/FrameLayout$LayoutParams;\n    if-eqz %s, :tb_fl_skip\n    check-cast %s, Landroid/widget/FrameLayout$LayoutParams;"
+                % (tmp.group(1), mm.group(5), tmp.group(1), mm.group(5)) + rest + mm.group(7) + "\n    :tb_fl_skip")
+    y = pat.sub(fix, x)
+    if y != x:
+        open(f, "w").write(y); dirs.add(f.split("/")[1])
+assert cnt >= 1, "switcher card layout params code not found"
+print("hub toolbar: own background removed; layout params guard in", cnt, "place(s)")
+open("hub_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
+HBEOF
+KEEP="$KEEP $(cat hub_dirs.txt)"
 # address bar icon: the search engine / site picture is drawn inside a circle
 TB_STATUS_TAG=$(python3 - <<'STEOF'
 import re, sys, zipfile
