@@ -1272,7 +1272,7 @@ cat > $CD/tb/InactiveButton.smali <<SMEOF
 .end method
 
 # exactly in the middle between the close-all button and the switcher row (they move when the row changes width)
-.method private align()V
+.method public align()V
     .locals 8
     :a_try
     invoke-virtual {p0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
