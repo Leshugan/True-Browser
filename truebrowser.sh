@@ -71,6 +71,17 @@ ATTR = {  # android attribute resource ids
     "layout_height": 0x010100F5,
     "layout_margin": 0x010100F6,
     "layout_weight": 0x01010181,
+    "key": 0x010101E8,
+    "title": 0x010101E1,
+    "summary": 0x010101E9,
+    "order": 0x010101EA,
+    "defaultValue": 0x010101ED,
+    "fragment": 0x010102E3,
+    "singleLine": 0x0101015D,
+    "maxLines": 0x01010153,
+    "ellipsize": 0x010100AB,
+    "textSize": 0x01010095,
+    "requiresFadingEdge": 0x010103A5,
     "layout_marginTop": 0x010100F8,
     "layout_marginBottom": 0x010100FA,
     "rotation": 0x01010326,
@@ -432,6 +443,8 @@ ID_HPHC = res_id("id", "hub_pane_host_container")
 ID_HMC = res_id("id", "hub_main_container")
 ID_TAC = res_id("id", "toolbar_action_container")
 ID_SB = res_id("id", "search_box")
+ID_TT = res_id("id", "tab_title")
+ID_CARD = res_id("id", "card_view")
 ID_LOUPE = res_id("id", "search_loupe")
 ID_TAB = res_id("id", "toolbar_action_button")
 ID_PSC = res_id("id", "pane_switcher_card")
@@ -439,7 +452,10 @@ ID_PS = res_id("id", "pane_switcher")
 GRAVITY_CENTER = 0x11
 GRAVITY_BOTTOM_CENTER = 0x51
 GRAVITY_START_CV = 0x00800013
-T_DIMENSION, DP8, DP16, DP48, DP56, DP72 = 0x05, (8 << 8) | 1, (16 << 8) | 1, (48 << 8) | 1, (56 << 8) | 1, (72 << 8) | 1
+T_DIMENSION, DP8, DP16, DP48, DP72 = 0x05, (8 << 8) | 1, (16 << 8) | 1, (48 << 8) | 1, (72 << 8) | 1
+DPM8 = ((-8 << 8) | 1) & 0xFFFFFFFF  # minus 8dp
+SP13 = (13 << 8) | 2
+T_BOOL = 0x12
 ID_MBC = res_id("id", "menu_button_container")
 _m = re.search(r'type="id" name="location_bar_status_icon" id="(0x[0-9a-f]+)"', pub)
 ID_STATUS = int(_m.group(1), 16) if _m else None
@@ -457,6 +473,13 @@ HUB_LINE_IDS = {int(m.group(2), 16): m.group(1) for m in re.finditer(
 def el_id(x, nd):
     a = x.get(nd, "id")
     return a.data if a is not None else None
+
+
+def pref_key(x, nd):
+    a = x.get(nd, "key")
+    if a is None or a.raw in (None, -1, 0xFFFFFFFF):
+        return None
+    return x.s(a.raw)
 
 
 def patch_layouts(zin):
@@ -514,6 +537,28 @@ def patch_layouts(zin):
             x.set(root, "rotation", T_FLOAT, ROT180)
             x.set(root, "layoutDirection", T_INT_DEC, LTR)
             found["card"] += 1; mod = True
+        elif tag == "PreferenceScreen" and {"tabs", "about_chrome"} <= {pref_key(x, nd) for nd, _ in els}:
+            # settings: new item "Вид вкладок" (number of columns of the tab grid) right before "Вкладки"
+            tabs_el = next(nd for nd, _ in els if pref_key(x, nd) == "tabs")
+            new = x.clone_first_child(tabs_el, root)
+            x.drop(new, "fragment")
+            x.set_str(new, "key", "tb_tab_columns")
+            x.set_str(new, "title", "Вид вкладок")
+            x.set_str(new, "summary", "Колонок в сетке: %s")
+            x.set_str(new, "defaultValue", "2")
+            x.set(new, "order", T_INT_DEC, 19)
+            x.retag(new, "tb.ColumnsPreference")
+            print("settings: item 'Вид вкладок' added in %s" % n); mod = True
+        elif tag == "merge" and any(el_id(x, nd) == ID_TT for nd, _ in els) and any(el_id(x, nd) == ID_CARD for nd, _ in els):
+            # tab card: the title may take two lines (font a little smaller, centred in the same header)
+            for nd, _ in els:
+                if el_id(x, nd) == ID_TT:
+                    x.set(nd, "singleLine", T_BOOL, 0)
+                    x.set(nd, "maxLines", T_INT_DEC, 2)
+                    x.set(nd, "ellipsize", T_INT_HEX, 3)
+                    x.set(nd, "textSize", T_DIMENSION, SP13)
+                    x.set(nd, "requiresFadingEdge", T_INT_HEX, 0)
+            print("tab card title: two lines in %s" % n); mod = True
         elif tag.endswith(".ArchivedTabsCardView"):
             # the "inactive tabs" strip is not shown in the list: its place is the square in the toolbar
             x.set(root, "visibility", T_INT_DEC, 2)
@@ -529,8 +574,9 @@ def patch_layouts(zin):
             c = i = 0
             for nd, parent in els:
                 if el_id(x, nd) == ID_HPHC and x.rename_attr(nd, "layout_marginTop", "layout_marginBottom"):
-                    # tabs end right above the row of buttons (56dp); the search field is at the top, not in this row
-                    x.set(nd, "layout_marginBottom", T_DIMENSION, DP56)
+                    # the tab list has its own empty strip at the bottom (~60dp): the pane goes 8dp lower than the toolbar's top edge
+                    # so the last row of tabs ends right above the buttons
+                    x.set(nd, "layout_marginBottom", T_DIMENSION, DPM8)
                     c += 1
                 if x.tag(nd) == "include" and parent is not None and el_id(x, parent) == ID_HMC:
                     x.set(nd, "layout_width", T_INT_DEC, MATCH_PARENT)
@@ -1426,6 +1472,193 @@ cat > $CD/tb/InactiveButton.smali <<SMEOF
 .end method
 SMEOF
 
+# tab grid columns: setting "Вид вкладок" (2..10, default 2) and the card detail by the number of columns
+python3 - code "$CD" public.xml <<'COLEOF'
+import glob, os, re, sys
+code, CD, pub = sys.argv[1:4]
+def rid(name):
+    m = re.search(r'type="id" name="%s" id="(0x[0-9a-f]+)"' % name, open(pub).read())
+    assert m, "id %s not found" % name
+    return m.group(1)
+TT, FAV, ACT = rid("tab_title"), rid("tab_favicon"), rid("action_button")
+lp = open(glob.glob(code + "/smali*/androidx/preference/ListPreference.smali")[0]).read()
+fld = re.findall(r"\.field public (\w+):\[Ljava/lang/CharSequence;", lp)
+assert len(fld) >= 2, "list preference fields not found"
+ENT, VAL = fld[0], fld[1]
+names = ["2 (по умолчанию)"] + [str(i) for i in range(3, 11)]
+vals = [str(i) for i in range(2, 11)]
+put = ""
+for i in range(9):
+    put += '    const/16 v3, %d\n    const-string v4, "%s"\n    aput-object v4, v1, v3\n    const-string v4, "%s"\n    aput-object v4, v2, v3\n' % (i, names[i], vals[i])
+open(CD + "/tb/ColumnsPreference.smali", "w").write(""".class public Ltb/ColumnsPreference;
+.super Lorg/chromium/components/browser_ui/settings/ChromeBaseListPreference;
+
+.method public constructor <init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    .locals 5
+    invoke-direct {p0, p1, p2}, Lorg/chromium/components/browser_ui/settings/ChromeBaseListPreference;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    const/16 v0, 0x9
+    new-array v1, v0, [Ljava/lang/CharSequence;
+    new-array v2, v0, [Ljava/lang/CharSequence;
+""" + put + """    iput-object v1, p0, Landroidx/preference/ListPreference;->%s:[Ljava/lang/CharSequence;
+    iput-object v2, p0, Landroidx/preference/ListPreference;->%s:[Ljava/lang/CharSequence;
+    return-void
+.end method
+""" % (ENT, VAL))
+open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
+.super Ljava/lang/Object;
+
+# number of columns from the settings (2..10)
+.method public static count(Landroid/content/Context;)I
+    .locals 4
+    :c_try
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v0, "_preferences"
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    const/4 v1, 0x0
+    invoke-virtual {p0, v0, v1}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
+    move-result-object v0
+    const-string v1, "tb_tab_columns"
+    const-string v2, "2"
+    invoke-interface {v0, v1, v2}, Landroid/content/SharedPreferences;->getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+    move-result v0
+    const/4 v1, 0x2
+    if-ge v0, v1, :c_lo
+    move v0, v1
+    :c_lo
+    const/16 v1, 0xa
+    if-le v0, v1, :c_ok
+    move v0, v1
+    :c_ok
+    return v0
+    :c_end
+    .catch Ljava/lang/Throwable; {:c_try .. :c_end} :c_fail
+    :c_fail
+    const/4 v0, 0x2
+    return v0
+.end method
+
+# span count of the tab grid: the setting instead of the computed value (only for the tab list)
+.method public static span(Landroid/view/View;I)I
+    .locals 2
+    if-nez p0, :s_view
+    return p1
+    :s_view
+    instance-of v0, p0, Lorg/chromium/chrome/browser/tasks/tab_management/TabListRecyclerView;
+    if-nez v0, :s_tab
+    return p1
+    :s_tab
+    invoke-virtual {p0}, Landroid/view/View;->getContext()Landroid/content/Context;
+    move-result-object v0
+    invoke-static {v0}, Ltb/Cols;->count(Landroid/content/Context;)I
+    move-result v0
+    return v0
+.end method
+
+# card detail: 2-4 columns: all; 5-7: no title; 8-10: preview only
+.method public static detail(Landroid/view/View;)V
+    .locals 8
+    :d_try
+    invoke-virtual {p0}, Landroid/view/View;->getContext()Landroid/content/Context;
+    move-result-object v0
+    invoke-static {v0}, Ltb/Cols;->count(Landroid/content/Context;)I
+    move-result v0
+    const/4 v5, 0x0
+    const/4 v6, 0x0
+    const/4 v7, 0x0
+    const/4 v1, 0x5
+    if-lt v0, v1, :d_set
+    const/16 v5, 0x8
+    const/16 v1, 0x8
+    if-lt v0, v1, :d_set
+    const/16 v6, 0x8
+    const/16 v7, 0x8
+    :d_set
+    const v1, %s
+    invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
+    move-result-object v2
+    if-eqz v2, :d_t
+    invoke-virtual {v2, v5}, Landroid/view/View;->setVisibility(I)V
+    :d_t
+    const v1, %s
+    invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
+    move-result-object v2
+    if-eqz v2, :d_f
+    invoke-virtual {v2, v6}, Landroid/view/View;->setVisibility(I)V
+    :d_f
+    const v1, %s
+    invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
+    move-result-object v2
+    if-eqz v2, :d_a
+    invoke-virtual {v2, v7}, Landroid/view/View;->setVisibility(I)V
+    :d_a
+    :d_end
+    .catch Ljava/lang/Throwable; {:d_try .. :d_end} :d_fail
+    return-void
+    :d_fail
+    return-void
+.end method
+""" % (TT, FAV, ACT))
+
+# hook 1: the span count setter of the grid layout manager
+gf = glob.glob(code + "/smali*/androidx/recyclerview/widget/GridLayoutManager.smali")
+assert len(gf) == 1, "GridLayoutManager not found"
+g = open(gf[0]).read()
+rv = re.search(r"iget-object \w+, p0, L(\w+);->(\w+):Landroidx/recyclerview/widget/RecyclerView;", g)
+assert rv, "layout manager's recycler view field not found"
+m = re.search(r"\.method public final (\w+)\(I\)V\s+\.locals (\d+)\s+(?:\.line \d+\s+)*iget v0, p0, Landroidx/recyclerview/widget/GridLayoutManager;->F:I\s+(?:\.line \d+\s+)*if-eq p1, v0, :cond_\w+", g)
+assert m and int(m.group(2)) >= 1, "span count setter not found"
+hook = "\n    iget-object v0, p0, L%s;->%s:Landroidx/recyclerview/widget/RecyclerView;\n    invoke-static {v0, p1}, Ltb/Cols;->span(Landroid/view/View;I)I\n    move-result p1\n" % (rv.group(1), rv.group(2))
+li = g.index("\n", g.index(".locals", m.start()))
+g = g[:li] + hook + g[li:]
+open(gf[0], "w").write(g)
+# hook 2: every time a tab card is attached
+tf = glob.glob(code + "/smali*/org/chromium/chrome/browser/tasks/tab_management/TabGridView.smali")
+assert len(tf) == 1, "TabGridView not found"
+t = open(tf[0]).read()
+mm = t.index(".method public final onAttachedToWindow()V")
+li = t.index("\n", t.index(".locals", mm))
+t = t[:li] + "\n    invoke-static {p0}, Ltb/Cols;->detail(Landroid/view/View;)V" + t[li:]
+# card shape: almost square (height = 1.08 x width) instead of the tall screen-shaped card
+sup = re.search(r"^\.super (L[\w/$]+;)", t, re.M).group(1)
+assert ".method public final onMeasure(II)V" not in t, "TabGridView already measures itself"
+t = t.rstrip("\n") + """
+
+.method public final onMeasure(II)V
+    .locals 3
+    invoke-static {p1}, Landroid/view/View$MeasureSpec;->getSize(I)I
+    move-result v0
+    if-lez v0, :m_super
+    int-to-float v0, v0
+    const v1, 0x3f8a3d71
+    mul-float/2addr v0, v1
+    float-to-int v0, v0
+    const/high16 v1, 0x40000000
+    invoke-static {v0, v1}, Landroid/view/View$MeasureSpec;->makeMeasureSpec(II)I
+    move-result p2
+    :m_super
+    invoke-super {p0, p1, p2}, %s->onMeasure(II)V
+    return-void
+.end method
+""" % sup
+open(tf[0], "w").write(t)
+# the main code file has no room for new method references: both classes move to the extra code file
+for f in (gf[0], tf[0]):
+    rel = f.split("/", 2)[2]
+    dst = os.path.join(CD, rel); os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.rename(f, dst)
+open("cols_dirs.txt", "w").write(" ".join("code/" + d for d in sorted({gf[0].split("/")[1], tf[0].split("/")[1]})))
+print("tab columns: span hook in", gf[0], "; card detail hook in", tf[0])
+COLEOF
+KEEP="$KEEP $(cat cols_dirs.txt)"
+
 # search: the loupe button shows the search field (at the top, semi-transparent) and opens the search in it
 cat > $CD/tb/Search.smali <<SMEOF
 .class public Ltb/Search;
@@ -1446,6 +1679,7 @@ cat > $CD/tb/Search.smali <<SMEOF
     invoke-virtual {v1}, Ltb/SearchBox;->attachTop()V
     const/4 v2, 0x0
     invoke-virtual {v1, v2}, Ltb/SearchBox;->setVisibility(I)V
+    invoke-virtual {v1}, Ltb/SearchBox;->arm()V
     invoke-virtual {v1}, Landroid/view/View;->performClick()Z
     goto :done
     :hide
@@ -1458,6 +1692,10 @@ SMEOF
 cat > $CD/tb/SearchBox.smali <<SMEOF
 .class public Ltb/SearchBox;
 .super Landroid/widget/LinearLayout;
+.implements Ljava/lang/Runnable;
+
+.field public seen:Z
+.field public ticks:I
 
 .method public constructor <init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
     .locals 1
@@ -1556,6 +1794,67 @@ cat > $CD/tb/SearchBox.smali <<SMEOF
     .catch Ljava/lang/Throwable; {:t_try .. :t_end} :t_fail
     return-void
     :t_fail
+    return-void
+.end method
+
+# the field goes away by itself when the search is left: the keyboard was shown and is gone, or it never came
+.method public arm()V
+    .locals 3
+    const/4 v0, 0x0
+    iput-boolean v0, p0, Ltb/SearchBox;->seen:Z
+    iput v0, p0, Ltb/SearchBox;->ticks:I
+    invoke-virtual {p0, p0}, Landroid/view/View;->removeCallbacks(Ljava/lang/Runnable;)Z
+    const-wide/16 v1, 0x1f4
+    invoke-virtual {p0, p0, v1, v2}, Landroid/view/View;->postDelayed(Ljava/lang/Runnable;J)Z
+    return-void
+.end method
+
+.method public run()V
+    .locals 5
+    :r_try
+    sget-boolean v0, Ltb/Search;->open:Z
+    if-eqz v0, :r_done
+    invoke-virtual {p0}, Landroid/view/View;->getRootWindowInsets()Landroid/view/WindowInsets;
+    move-result-object v0
+    const/4 v1, 0x0
+    if-eqz v0, :r_ime
+    invoke-static {}, Landroid/view/WindowInsets\$Type;->ime()I
+    move-result v2
+    invoke-virtual {v0, v2}, Landroid/view/WindowInsets;->isVisible(I)Z
+    move-result v1
+    :r_ime
+    if-eqz v1, :r_noime
+    const/4 v2, 0x1
+    iput-boolean v2, p0, Ltb/SearchBox;->seen:Z
+    const/4 v2, 0x0
+    iput v2, p0, Ltb/SearchBox;->ticks:I
+    goto :r_again
+    :r_noime
+    iget v2, p0, Ltb/SearchBox;->ticks:I
+    add-int/lit8 v2, v2, 0x1
+    iput v2, p0, Ltb/SearchBox;->ticks:I
+    iget-boolean v3, p0, Ltb/SearchBox;->seen:Z
+    if-eqz v3, :r_unseen
+    const/4 v3, 0x2
+    if-ge v2, v3, :r_close
+    goto :r_again
+    :r_unseen
+    const/4 v3, 0x6
+    if-ge v2, v3, :r_close
+    :r_again
+    const-wide/16 v3, 0x1f4
+    invoke-virtual {p0, p0, v3, v4}, Landroid/view/View;->postDelayed(Ljava/lang/Runnable;J)Z
+    goto :r_done
+    :r_close
+    const/4 v0, 0x0
+    sput-boolean v0, Ltb/Search;->open:Z
+    const/16 v0, 0x8
+    invoke-virtual {p0, v0}, Ltb/SearchBox;->setVisibility(I)V
+    :r_done
+    :r_end
+    .catch Ljava/lang/Throwable; {:r_try .. :r_end} :r_fail
+    return-void
+    :r_fail
     return-void
 .end method
 
