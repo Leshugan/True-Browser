@@ -444,6 +444,7 @@ ID_HMC = res_id("id", "hub_main_container")
 ID_TAC = res_id("id", "toolbar_action_container")
 ID_SB = res_id("id", "search_box")
 ID_TT = res_id("id", "tab_title")
+ID_SNACK = res_id("id", "pane_host_view_snackbar_container")
 ID_CARD = res_id("id", "card_view")
 ID_LOUPE = res_id("id", "search_loupe")
 ID_TAB = res_id("id", "toolbar_action_button")
@@ -452,7 +453,7 @@ ID_PS = res_id("id", "pane_switcher")
 GRAVITY_CENTER = 0x11
 GRAVITY_BOTTOM_CENTER = 0x51
 GRAVITY_START_CV = 0x00800013
-T_DIMENSION, DP8, DP16, DP48, DP72 = 0x05, (8 << 8) | 1, (16 << 8) | 1, (48 << 8) | 1, (72 << 8) | 1
+T_DIMENSION, DP8, DP16, DP48, DP64, DP72 = 0x05, (8 << 8) | 1, (16 << 8) | 1, (48 << 8) | 1, (64 << 8) | 1, (72 << 8) | 1
 DPM8 = ((-8 << 8) | 1) & 0xFFFFFFFF  # minus 8dp
 SP13 = (13 << 8) | 2
 T_BOOL = 0x12
@@ -545,7 +546,6 @@ def patch_layouts(zin):
             x.set_str(new, "key", "tb_tab_columns")
             x.set_str(new, "title", "Вид вкладок")
             x.set_str(new, "summary", "Колонок в сетке: %s")
-            x.set_str(new, "defaultValue", "2")
             x.set(new, "order", T_INT_DEC, 19)
             x.retag(new, "tb.ColumnsPreference")
             print("settings: item 'Вид вкладок' added in %s" % n); mod = True
@@ -559,6 +559,12 @@ def patch_layouts(zin):
                     x.set(nd, "textSize", T_DIMENSION, SP13)
                     x.set(nd, "requiresFadingEdge", T_INT_HEX, 0)
             print("tab card title: two lines in %s" % n); mod = True
+        elif tag.endswith(".HubPaneHostView") and any(el_id(x, nd) == ID_SNACK for nd, _ in els):
+            # the "undo close" bar of the tab switcher sits above the toolbar buttons (the pane reaches 8dp under them)
+            for nd, _ in els:
+                if el_id(x, nd) == ID_SNACK:
+                    x.set(nd, "layout_marginBottom", T_DIMENSION, DP64)
+            print("tab switcher undo bar raised in %s" % n); mod = True
         elif tag.endswith(".ArchivedTabsCardView"):
             # the "inactive tabs" strip is not shown in the list: its place is the square in the toolbar
             x.set(root, "visibility", T_INT_DEC, 2)
@@ -1472,6 +1478,30 @@ cat > $CD/tb/InactiveButton.smali <<SMEOF
 .end method
 SMEOF
 
+# tab switcher: the list starts right below the status bar (the old top toolbar no longer exists)
+python3 - code <<'TMEOF'
+import glob, re
+S = r"\s+(?:\.line \d+\s+)*"
+pat = re.compile(r"iget (\w+), p0, (L\w+;)->(\w+):I" + S + r"iget (\w+), p0, \2->(\w+):I" + S + r"add-int/2addr \1, \4")
+done = 0; dirs = set()
+for f in glob.glob("code/smali*/*.smali"):
+    t = open(f).read()
+    k = t.find("Landroid/widget/FrameLayout$LayoutParams;->topMargin:I")
+    if k < 0 or "ChromeTabbedActivity" not in t: continue
+    lo = max(0, k - 2500)
+    seg = t[lo:k]
+    ms = list(pat.finditer(seg))
+    if not ms: continue
+    mm = ms[-1]
+    first = re.match(r"iget (\w+), p0, L\w+;->\w+:I", seg[mm.start():]).group(0)
+    seg2 = seg[:mm.start()] + "const/4 %s, 0x0" % mm.group(1) + seg[mm.start() + len(first):]
+    open(f, "w").write(t[:lo] + seg2 + t[k:]); done += 1; dirs.add(f.split("/")[1])
+assert done == 1, "tab list top margin code not found: %d" % done
+open("top_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
+print("tab list top margin: toolbar height removed")
+TMEOF
+KEEP="$KEEP $(cat top_dirs.txt)"
+
 # tab grid columns: setting "Вид вкладок" (2..10, default 2) and the card detail by the number of columns
 python3 - code "$CD" public.xml <<'COLEOF'
 import glob, os, re, sys
@@ -1481,10 +1511,28 @@ def rid(name):
     assert m, "id %s not found" % name
     return m.group(1)
 TT, FAV, ACT = rid("tab_title"), rid("tab_favicon"), rid("action_button")
-lp = open(glob.glob(code + "/smali*/androidx/preference/ListPreference.smali")[0]).read()
+def rd(pattern):
+    f = glob.glob(code + "/smali*/" + pattern)
+    assert len(f) == 1, pattern
+    return f[0], open(f[0]).read()
+_, lp = rd("androidx/preference/ListPreference.smali")
 fld = re.findall(r"\.field public (\w+):\[Ljava/lang/CharSequence;", lp)
-assert len(fld) >= 2, "list preference fields not found"
 ENT, VAL = fld[0], fld[1]
+VALF = re.search(r"\.field public (\w+):Ljava/lang/String;", lp).group(1)        # the chosen value
+SETF = re.search(r"\.field public (\w+):Z", lp).group(1)                          # "value is set"
+_, pf = rd("androidx/preference/Preference.smali")
+ml = re.search(r"iget-object (\w+), p0, Landroidx/preference/Preference;->(\w+):(L\w+;)\s+(?:\.line \d+\s+)*if-\w+ \1, :\w+\s+(?:\.line \d+\s+)*invoke-interface \{\1, p0, p1\}, \3->(\w+)\(Landroidx/preference/Preference;Ljava/lang/Object;\)Z", pf)
+assert ml, "preference change listener not found"
+LF, LI, LM = ml.group(2), ml.group(3), ml.group(4)
+gpath, g = rd("androidx/recyclerview/widget/GridLayoutManager.smali")
+rv = re.search(r"iget-object \w+, p0, L(\w+);->(\w+):Landroidx/recyclerview/widget/RecyclerView;", g)
+assert rv, "layout manager's recycler view field not found"
+LMC = rv.group(1)
+_, rvs = rd("androidx/recyclerview/widget/RecyclerView.smali")
+RVF = re.search(r"\.field public (\w+):L%s;" % LMC, rvs).group(1)
+m = re.search(r"\.method public final (\w+)\(I\)V\s+\.locals (\d+)\s+(?:\.line \d+\s+)*iget v0, p0, Landroidx/recyclerview/widget/GridLayoutManager;->F:I\s+(?:\.line \d+\s+)*if-eq p1, v0, :cond_\w+", g)
+assert m and int(m.group(2)) >= 1, "span count setter not found"
+SPAN = m.group(1)
 names = ["2 (по умолчанию)"] + [str(i) for i in range(3, 11)]
 vals = [str(i) for i in range(2, 11)]
 put = ""
@@ -1492,40 +1540,83 @@ for i in range(9):
     put += '    const/16 v3, %d\n    const-string v4, "%s"\n    aput-object v4, v1, v3\n    const-string v4, "%s"\n    aput-object v4, v2, v3\n' % (i, names[i], vals[i])
 open(CD + "/tb/ColumnsPreference.smali", "w").write(""".class public Ltb/ColumnsPreference;
 .super Lorg/chromium/components/browser_ui/settings/ChromeBaseListPreference;
+.implements %(LI)s
+
+.field public tbctx:Landroid/content/Context;
 
 .method public constructor <init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
     .locals 5
     invoke-direct {p0, p1, p2}, Lorg/chromium/components/browser_ui/settings/ChromeBaseListPreference;-><init>(Landroid/content/Context;Landroid/util/AttributeSet;)V
+    iput-object p1, p0, Ltb/ColumnsPreference;->tbctx:Landroid/content/Context;
     const/16 v0, 0x9
     new-array v1, v0, [Ljava/lang/CharSequence;
     new-array v2, v0, [Ljava/lang/CharSequence;
-""" + put + """    iput-object v1, p0, Landroidx/preference/ListPreference;->%s:[Ljava/lang/CharSequence;
-    iput-object v2, p0, Landroidx/preference/ListPreference;->%s:[Ljava/lang/CharSequence;
+%(put)s    iput-object v1, p0, Landroidx/preference/ListPreference;->%(ENT)s:[Ljava/lang/CharSequence;
+    iput-object v2, p0, Landroidx/preference/ListPreference;->%(VAL)s:[Ljava/lang/CharSequence;
+    invoke-static {p1}, Ltb/Cols;->load(Landroid/content/Context;)Ljava/lang/String;
+    move-result-object v0
+    iput-object v0, p0, Landroidx/preference/ListPreference;->%(VALF)s:Ljava/lang/String;
+    const/4 v0, 0x1
+    iput-boolean v0, p0, Landroidx/preference/ListPreference;->%(SETF)s:Z
+    iput-object p0, p0, Landroidx/preference/Preference;->%(LF)s:%(LI)s
     return-void
 .end method
-""" % (ENT, VAL))
+
+# a new value is chosen in the dialog: keep it in our own storage
+.method public %(LM)s(Landroidx/preference/Preference;Ljava/lang/Object;)Z
+    .locals 2
+    :s_try
+    check-cast p2, Ljava/lang/String;
+    iget-object v0, p0, Ltb/ColumnsPreference;->tbctx:Landroid/content/Context;
+    invoke-static {v0, p2}, Ltb/Cols;->save(Landroid/content/Context;Ljava/lang/String;)V
+    :s_end
+    .catch Ljava/lang/Throwable; {:s_try .. :s_end} :s_fail
+    :s_fail
+    const/4 v0, 0x1
+    return v0
+.end method
+""" % dict(LI=LI, put=put, ENT=ENT, VAL=VAL, VALF=VALF, SETF=SETF, LF=LF, LM=LM))
 open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
 .super Ljava/lang/Object;
 
-# number of columns from the settings (2..10)
-.method public static count(Landroid/content/Context;)I
-    .locals 4
-    :c_try
-    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
-    move-result-object v0
-    new-instance v1, Ljava/lang/StringBuilder;
-    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
-    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-    const-string v0, "_preferences"
-    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-    move-result-object v0
+.method public static prefs(Landroid/content/Context;)Landroid/content/SharedPreferences;
+    .locals 2
+    const-string v0, "tb_tabs_view"
     const/4 v1, 0x0
     invoke-virtual {p0, v0, v1}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
     move-result-object v0
-    const-string v1, "tb_tab_columns"
+    return-object v0
+.end method
+
+.method public static load(Landroid/content/Context;)Ljava/lang/String;
+    .locals 3
+    invoke-static {p0}, Ltb/Cols;->prefs(Landroid/content/Context;)Landroid/content/SharedPreferences;
+    move-result-object v0
+    const-string v1, "columns"
     const-string v2, "2"
     invoke-interface {v0, v1, v2}, Landroid/content/SharedPreferences;->getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static save(Landroid/content/Context;Ljava/lang/String;)V
+    .locals 3
+    invoke-static {p0}, Ltb/Cols;->prefs(Landroid/content/Context;)Landroid/content/SharedPreferences;
+    move-result-object v0
+    invoke-interface {v0}, Landroid/content/SharedPreferences;->edit()Landroid/content/SharedPreferences$Editor;
+    move-result-object v0
+    const-string v1, "columns"
+    invoke-interface {v0, v1, p1}, Landroid/content/SharedPreferences$Editor;->putString(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;
+    move-result-object v0
+    invoke-interface {v0}, Landroid/content/SharedPreferences$Editor;->commit()Z
+    return-void
+.end method
+
+# number of columns (2..10)
+.method public static count(Landroid/content/Context;)I
+    .locals 3
+    :c_try
+    invoke-static {p0}, Ltb/Cols;->load(Landroid/content/Context;)Ljava/lang/String;
     move-result-object v0
     invoke-static {v0}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
     move-result v0
@@ -1562,7 +1653,29 @@ open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
     return v0
 .end method
 
-# card detail: 2-4 columns: all; 5-7: no title; 8-10: preview only
+# the tab list asks for its columns on every layout (the grid was created before the setting could be read)
+.method public static apply(Landroid/view/View;)V
+    .locals 3
+    :a_try
+    check-cast p0, Landroidx/recyclerview/widget/RecyclerView;
+    iget-object v0, p0, Landroidx/recyclerview/widget/RecyclerView;->%(RVF)s:L%(LMC)s;
+    instance-of v1, v0, Landroidx/recyclerview/widget/GridLayoutManager;
+    if-eqz v1, :a_done
+    check-cast v0, Landroidx/recyclerview/widget/GridLayoutManager;
+    invoke-virtual {p0}, Landroid/view/View;->getContext()Landroid/content/Context;
+    move-result-object v1
+    invoke-static {v1}, Ltb/Cols;->count(Landroid/content/Context;)I
+    move-result v1
+    invoke-virtual {v0, v1}, Landroidx/recyclerview/widget/GridLayoutManager;->%(SPAN)s(I)V
+    :a_done
+    :a_end
+    .catch Ljava/lang/Throwable; {:a_try .. :a_end} :a_fail
+    return-void
+    :a_fail
+    return-void
+.end method
+
+# card detail: 2-4 columns: all; 5-7: no title; 8-10: preview only; the title breaks the line as late as possible
 .method public static detail(Landroid/view/View;)V
     .locals 8
     :d_try
@@ -1581,19 +1694,24 @@ open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
     const/16 v6, 0x8
     const/16 v7, 0x8
     :d_set
-    const v1, %s
+    const v1, %(TT)s
     invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
     move-result-object v2
     if-eqz v2, :d_t
     invoke-virtual {v2, v5}, Landroid/view/View;->setVisibility(I)V
+    instance-of v3, v2, Landroid/widget/TextView;
+    if-eqz v3, :d_t
+    check-cast v2, Landroid/widget/TextView;
+    const/4 v3, 0x0
+    invoke-virtual {v2, v3}, Landroid/widget/TextView;->setBreakStrategy(I)V
     :d_t
-    const v1, %s
+    const v1, %(FAV)s
     invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
     move-result-object v2
     if-eqz v2, :d_f
     invoke-virtual {v2, v6}, Landroid/view/View;->setVisibility(I)V
     :d_f
-    const v1, %s
+    const v1, %(ACT)s
     invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
     move-result-object v2
     if-eqz v2, :d_a
@@ -1605,28 +1723,18 @@ open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
     :d_fail
     return-void
 .end method
-""" % (TT, FAV, ACT))
+""" % dict(TT=TT, FAV=FAV, ACT=ACT, RVF=RVF, LMC=LMC, SPAN=SPAN))
 
 # hook 1: the span count setter of the grid layout manager
-gf = glob.glob(code + "/smali*/androidx/recyclerview/widget/GridLayoutManager.smali")
-assert len(gf) == 1, "GridLayoutManager not found"
-g = open(gf[0]).read()
-rv = re.search(r"iget-object \w+, p0, L(\w+);->(\w+):Landroidx/recyclerview/widget/RecyclerView;", g)
-assert rv, "layout manager's recycler view field not found"
-m = re.search(r"\.method public final (\w+)\(I\)V\s+\.locals (\d+)\s+(?:\.line \d+\s+)*iget v0, p0, Landroidx/recyclerview/widget/GridLayoutManager;->F:I\s+(?:\.line \d+\s+)*if-eq p1, v0, :cond_\w+", g)
-assert m and int(m.group(2)) >= 1, "span count setter not found"
 hook = "\n    iget-object v0, p0, L%s;->%s:Landroidx/recyclerview/widget/RecyclerView;\n    invoke-static {v0, p1}, Ltb/Cols;->span(Landroid/view/View;I)I\n    move-result p1\n" % (rv.group(1), rv.group(2))
 li = g.index("\n", g.index(".locals", m.start()))
 g = g[:li] + hook + g[li:]
-open(gf[0], "w").write(g)
-# hook 2: every time a tab card is attached
-tf = glob.glob(code + "/smali*/org/chromium/chrome/browser/tasks/tab_management/TabGridView.smali")
-assert len(tf) == 1, "TabGridView not found"
-t = open(tf[0]).read()
+open(gpath, "w").write(g)
+# hook 2: every time a tab card is attached; the card is nearly square
+tf, t = rd("org/chromium/chrome/browser/tasks/tab_management/TabGridView.smali")
 mm = t.index(".method public final onAttachedToWindow()V")
 li = t.index("\n", t.index(".locals", mm))
 t = t[:li] + "\n    invoke-static {p0}, Ltb/Cols;->detail(Landroid/view/View;)V" + t[li:]
-# card shape: almost square (height = 1.08 x width) instead of the tall screen-shaped card
 sup = re.search(r"^\.super (L[\w/$]+;)", t, re.M).group(1)
 assert ".method public final onMeasure(II)V" not in t, "TabGridView already measures itself"
 t = t.rstrip("\n") + """
@@ -1648,14 +1756,22 @@ t = t.rstrip("\n") + """
     return-void
 .end method
 """ % sup
-open(tf[0], "w").write(t)
-# the main code file has no room for new method references: both classes move to the extra code file
-for f in (gf[0], tf[0]):
+open(tf, "w").write(t)
+# hook 3: the tab list applies the columns on every layout
+lf, lt = rd("org/chromium/chrome/browser/tasks/tab_management/TabListRecyclerView.smali")
+mm = lt.index(".method public final onLayout(ZIIII)V")
+li = lt.index("\n", lt.index(".locals", mm))
+lt = lt[:li] + "\n    invoke-static {p0}, Ltb/Cols;->apply(Landroid/view/View;)V" + lt[li:]
+open(lf, "w").write(lt)
+# the main code file has no room for new method references: these classes move to the extra code file
+dirs = set()
+for f in (gpath, tf, lf):
+    dirs.add(f.split("/")[1])
     rel = f.split("/", 2)[2]
     dst = os.path.join(CD, rel); os.makedirs(os.path.dirname(dst), exist_ok=True)
     os.rename(f, dst)
-open("cols_dirs.txt", "w").write(" ".join("code/" + d for d in sorted({gf[0].split("/")[1], tf[0].split("/")[1]})))
-print("tab columns: span hook in", gf[0], "; card detail hook in", tf[0])
+open("cols_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
+print("tab columns: hooks in grid manager, card and tab list")
 COLEOF
 KEEP="$KEEP $(cat cols_dirs.txt)"
 
