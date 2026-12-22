@@ -1775,6 +1775,259 @@ print("tab columns: hooks in grid manager, card and tab list")
 COLEOF
 KEEP="$KEEP $(cat cols_dirs.txt)"
 
+# tab card footer (2 columns): site and "how long ago" in a small plate at the bottom of the card
+python3 - code "$CD" public.xml <<'INFOEOF'
+import glob, os, re, sys
+code, CD, pub = sys.argv[1:4]
+TT = re.search(r'type="id" name="tab_title" id="(0x[0-9a-f]+)"', open(pub).read()).group(1)
+gf = glob.glob(code + "/smali*/org/chromium/url/GURL.smali"); assert len(gf) == 1, "GURL not found"
+SPECF = re.search(r"\.field public (\w+):Ljava/lang/String;", open(gf[0]).read()).group(1)
+# the tab's timestamp getter: the one stored into the saved tab state
+TSM = None
+for f in glob.glob(code + "/smali*/*.smali"):
+    t = open(f).read()
+    if "Lorg/chromium/chrome/browser/tab/TabState;->" not in t: continue
+    m = re.search(r"Lorg/chromium/chrome/browser/tab/Tab;->(\w+)\(\)J", t)
+    if m and t.count("TabState;->") > 6:
+        TSM = m.group(1); break
+assert TSM, "tab timestamp getter not found"
+INFO = r""".class public Ltb/Info;
+.super Ljava/lang/Object;
+
+.field public static map:Ljava/util/HashMap;
+
+# every card model creation: remember site and time of the tab under its title
+.method public static note(Lorg/chromium/chrome/browser/tab/Tab;)V
+    .locals 8
+    :n_try
+    if-nez p0, :n_ok
+    return-void
+    :n_ok
+    sget-object v0, Ltb/Info;->map:Ljava/util/HashMap;
+    if-nez v0, :n_have
+    new-instance v0, Ljava/util/HashMap;
+    invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+    sput-object v0, Ltb/Info;->map:Ljava/util/HashMap;
+    :n_have
+    invoke-interface {p0}, Lorg/chromium/chrome/browser/tab/Tab;->getUrl()Lorg/chromium/url/GURL;
+    move-result-object v1
+    iget-object v1, v1, Lorg/chromium/url/GURL;->__SPEC__:Ljava/lang/String;
+    invoke-static {v1}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v2
+    invoke-virtual {v2}, Landroid/net/Uri;->getHost()Ljava/lang/String;
+    move-result-object v2
+    if-nez v2, :n_host
+    move-object v2, v1
+    :n_host
+    const-string v3, "www."
+    invoke-virtual {v2, v3}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+    move-result v3
+    if-eqz v3, :n_nowww
+    const/4 v3, 0x4
+    invoke-virtual {v2, v3}, Ljava/lang/String;->substring(I)Ljava/lang/String;
+    move-result-object v2
+    :n_nowww
+    invoke-interface {p0}, Lorg/chromium/chrome/browser/tab/Tab;->getTitle()Ljava/lang/String;
+    move-result-object v3
+    invoke-interface {p0}, Lorg/chromium/chrome/browser/tab/Tab;->__TS__()J
+    move-result-wide v4
+    new-instance v6, Ljava/lang/StringBuilder;
+    invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v6, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v7, "|"
+    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v6
+    if-eqz v3, :n_nt
+    invoke-virtual {v0, v3, v6}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    :n_nt
+    invoke-virtual {v0, v2, v6}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    :n_end
+    .catch Ljava/lang/Throwable; {:n_try .. :n_end} :n_fail
+    return-void
+    :n_fail
+    return-void
+.end method
+
+.method public static rel(J)Ljava/lang/String;
+    .locals 5
+    const-wide/32 v0, 0xea60
+    cmp-long v2, p0, v0
+    if-gez v2, :r_min
+    const-string v0, "сейчас"
+    return-object v0
+    :r_min
+    div-long/2addr p0, v0
+    const-wide/16 v0, 0x3c
+    cmp-long v2, p0, v0
+    if-gez v2, :r_hour
+    long-to-int v2, p0
+    const-string v3, " мин"
+    goto :r_fmt
+    :r_hour
+    div-long/2addr p0, v0
+    const-wide/16 v0, 0x18
+    cmp-long v2, p0, v0
+    if-gez v2, :r_day
+    long-to-int v2, p0
+    const-string v3, " ч"
+    goto :r_fmt
+    :r_day
+    div-long/2addr p0, v0
+    long-to-int v2, p0
+    const-string v3, " дн"
+    :r_fmt
+    invoke-static {v2}, Ljava/lang/Integer;->toString(I)Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v4, v3}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v4
+    return-object v4
+.end method
+
+# drawn on top of the card (2 columns only): "site · time ago"
+.method public static draw(Landroid/view/View;Landroid/graphics/Canvas;)V
+    .locals 15
+    :d_try
+    sget-object v0, Ltb/Info;->map:Ljava/util/HashMap;
+    if-eqz v0, :d_done
+    invoke-virtual {p0}, Landroid/view/View;->getContext()Landroid/content/Context;
+    move-result-object v1
+    invoke-static {v1}, Ltb/Cols;->count(Landroid/content/Context;)I
+    move-result v2
+    const/4 v3, 0x2
+    if-ne v2, v3, :d_done
+    const v3, __TT__
+    invoke-virtual {p0, v3}, Landroid/view/View;->findViewById(I)Landroid/view/View;
+    move-result-object v3
+    instance-of v4, v3, Landroid/widget/TextView;
+    if-eqz v4, :d_done
+    check-cast v3, Landroid/widget/TextView;
+    invoke-virtual {v3}, Landroid/widget/TextView;->getText()Ljava/lang/CharSequence;
+    move-result-object v3
+    if-eqz v3, :d_done
+    invoke-virtual {v3}, Ljava/lang/Object;->toString()Ljava/lang/String;
+    move-result-object v3
+    invoke-virtual {v0, v3}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v3
+    if-eqz v3, :d_done
+    check-cast v3, Ljava/lang/String;
+    const/16 v4, 0x7c
+    invoke-virtual {v3, v4}, Ljava/lang/String;->indexOf(I)I
+    move-result v4
+    const/4 v5, 0x0
+    invoke-virtual {v3, v5, v4}, Ljava/lang/String;->substring(II)Ljava/lang/String;
+    move-result-object v6
+    add-int/lit8 v4, v4, 0x1
+    invoke-virtual {v3, v4}, Ljava/lang/String;->substring(I)Ljava/lang/String;
+    move-result-object v7
+    invoke-static {v7}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
+    move-result-wide v7
+    const-wide/16 v9, 0x0
+    cmp-long v11, v7, v9
+    if-lez v11, :d_text
+    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v9
+    sub-long/2addr v9, v7
+    invoke-static {v9, v10}, Ltb/Info;->rel(J)Ljava/lang/String;
+    move-result-object v7
+    new-instance v8, Ljava/lang/StringBuilder;
+    invoke-direct {v8}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v8, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v9, " · "
+    invoke-virtual {v8, v9}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v8, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v8}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v6
+    :d_text
+    move-object/from16 v9, p1
+    invoke-virtual {p0}, Landroid/view/View;->getResources()Landroid/content/res/Resources;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v1
+    iget v10, v1, Landroid/util/DisplayMetrics;->density:F
+    new-instance v0, Landroid/graphics/Paint;
+    const/4 v1, 0x1
+    invoke-direct {v0, v1}, Landroid/graphics/Paint;-><init>(I)V
+    const/high16 v1, 0x41200000
+    mul-float/2addr v1, v10
+    invoke-virtual {v0, v1}, Landroid/graphics/Paint;->setTextSize(F)V
+    invoke-virtual {v0, v6}, Landroid/graphics/Paint;->measureText(Ljava/lang/String;)F
+    move-result v1
+    const/high16 v2, 0x41000000
+    mul-float v4, v2, v10
+    invoke-virtual {p0}, Landroid/view/View;->getHeight()I
+    move-result v5
+    int-to-float v5, v5
+    sub-float v11, v5, v4
+    const/high16 v2, 0x41a00000
+    mul-float/2addr v2, v10
+    sub-float v12, v11, v2
+    const/high16 v2, 0x40c00000
+    mul-float v13, v2, v10
+    add-float v14, v4, v1
+    add-float/2addr v14, v13
+    add-float/2addr v14, v13
+    new-instance v5, Landroid/graphics/RectF;
+    invoke-direct {v5, v4, v12, v14, v11}, Landroid/graphics/RectF;-><init>(FFFF)V
+    const/high16 v2, 0x41200000
+    mul-float/2addr v2, v10
+    const v3, -0x4d000000
+    invoke-virtual {v0, v3}, Landroid/graphics/Paint;->setColor(I)V
+    invoke-virtual {v9, v5, v2, v2, v0}, Landroid/graphics/Canvas;->drawRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V
+    const/4 v3, -0x1
+    invoke-virtual {v0, v3}, Landroid/graphics/Paint;->setColor(I)V
+    add-float v1, v4, v13
+    const/high16 v2, 0x40d00000
+    mul-float/2addr v2, v10
+    sub-float v2, v11, v2
+    invoke-virtual {v9, v6, v1, v2, v0}, Landroid/graphics/Canvas;->drawText(Ljava/lang/String;FFLandroid/graphics/Paint;)V
+    :d_done
+    :d_end
+    .catch Ljava/lang/Throwable; {:d_try .. :d_end} :d_fail
+    return-void
+    :d_fail
+    return-void
+.end method
+"""
+open(CD + "/tb/Info.smali", "w").write(INFO.replace("__SPEC__", SPECF).replace("__TS__", TSM).replace("__TT__", TT))
+# hook 1: model creation of a card (title/favicon/...) remembers site and time
+cands = []
+for f in glob.glob(code + "/smali*/*.smali"):
+    t = open(f).read()
+    m = re.search(r"\.method (public|private|protected)( static)?( final)? (\w+)\(Lorg/chromium/ui/modelutil/PropertyModel;ILorg/chromium/chrome/browser/tab/Tab;ZZ\)V", t)
+    if m: cands.append((f, t, m))
+assert len(cands) == 1, "card model creation not found: %d" % len(cands)
+f, t, m = cands[0]
+reg = "p2" if m.group(2) else "p3"
+li = t.index("\n", t.index(".locals", m.start()))
+t = t[:li] + "\n    invoke-static {%s}, Ltb/Info;->note(Lorg/chromium/chrome/browser/tab/Tab;)V" % reg + t[li:]
+open(f, "w").write(t)
+dirs = {f.split("/")[1]}
+rel = f.split("/", 2)[2]; dst = os.path.join(CD, rel); os.makedirs(os.path.dirname(dst), exist_ok=True); os.rename(f, dst)
+# hook 2: the card draws the plate over itself
+tf = glob.glob(code + "/smali*/org/chromium/chrome/browser/tasks/tab_management/TabGridView.smali")
+if not tf:
+    tf = glob.glob(CD + "/org/chromium/chrome/browser/tasks/tab_management/TabGridView.smali")
+assert len(tf) == 1, "TabGridView not found"
+tt = open(tf[0]).read()
+sup = re.search(r"^\.super (L[\w/$]+;)", tt, re.M).group(1)
+assert "dispatchDraw" not in tt, "TabGridView already draws itself"
+tt = tt.rstrip("\n") + """
+
+.method protected dispatchDraw(Landroid/graphics/Canvas;)V
+    .locals 0
+    invoke-super {p0, p1}, %s->dispatchDraw(Landroid/graphics/Canvas;)V
+    invoke-static {p0, p1}, Ltb/Info;->draw(Landroid/view/View;Landroid/graphics/Canvas;)V
+    return-void
+.end method
+""" % sup
+open(tf[0], "w").write(tt)
+open("info_dirs.txt", "w").write(" ".join("code/" + d for d in sorted(dirs)))
+print("tab card footer: model hook in", f)
+INFOEOF
+KEEP="$KEEP $(cat info_dirs.txt)"
+
 # search: the loupe button shows the search field (at the top, semi-transparent) and opens the search in it
 cat > $CD/tb/Search.smali <<SMEOF
 .class public Ltb/Search;
