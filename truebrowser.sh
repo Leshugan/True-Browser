@@ -1675,9 +1675,9 @@ open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
     return-void
 .end method
 
-# card detail: 2-4 columns: all; 5-7: no title; 8-10: preview only; the title breaks the line as late as possible
+# card detail: 2-4 columns: all; 5-7: no title (header shrinks to the icons row); 8-10: preview only; the title breaks the line as late as possible
 .method public static detail(Landroid/view/View;)V
-    .locals 8
+    .locals 12
     :d_try
     invoke-virtual {p0}, Landroid/view/View;->getContext()Landroid/content/Context;
     move-result-object v0
@@ -1688,7 +1688,7 @@ open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
     const/4 v7, 0x0
     const/4 v1, 0x5
     if-lt v0, v1, :d_set
-    const/16 v5, 0x8
+    const/4 v5, 0x4
     const/16 v1, 0x8
     if-lt v0, v1, :d_set
     const/16 v6, 0x8
@@ -1700,10 +1700,46 @@ open(CD + "/tb/Cols.smali", "w").write(""".class public Ltb/Cols;
     if-eqz v2, :d_t
     invoke-virtual {v2, v5}, Landroid/view/View;->setVisibility(I)V
     instance-of v3, v2, Landroid/widget/TextView;
+    if-eqz v3, :d_h
+    move-object v3, v2
+    check-cast v3, Landroid/widget/TextView;
+    const/4 v4, 0x0
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setBreakStrategy(I)V
+    :d_h
+    invoke-virtual {v2}, Landroid/view/View;->getLayoutParams()Landroid/view/ViewGroup$LayoutParams;
+    move-result-object v3
     if-eqz v3, :d_t
-    check-cast v2, Landroid/widget/TextView;
-    const/4 v3, 0x0
-    invoke-virtual {v2, v3}, Landroid/widget/TextView;->setBreakStrategy(I)V
+    invoke-virtual {v2, v1}, Landroid/view/View;->getTag(I)Ljava/lang/Object;
+    move-result-object v4
+    if-nez v4, :d_have
+    iget v4, v3, Landroid/view/ViewGroup$LayoutParams;->height:I
+    invoke-static {v4}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v4
+    invoke-virtual {v2, v1, v4}, Landroid/view/View;->setTag(ILjava/lang/Object;)V
+    :d_have
+    check-cast v4, Ljava/lang/Integer;
+    invoke-virtual {v4}, Ljava/lang/Integer;->intValue()I
+    move-result v4
+    const/4 v8, 0x5
+    if-lt v0, v8, :d_hset
+    const/16 v8, 0x8
+    if-lt v0, v8, :d_row
+    const/4 v4, 0x1
+    goto :d_hset
+    :d_row
+    invoke-virtual {p0}, Landroid/view/View;->getResources()Landroid/content/res/Resources;
+    move-result-object v8
+    invoke-virtual {v8}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v8
+    iget v8, v8, Landroid/util/DisplayMetrics;->density:F
+    const/high16 v9, 0x41c00000
+    mul-float/2addr v8, v9
+    float-to-int v4, v8
+    :d_hset
+    iget v8, v3, Landroid/view/ViewGroup$LayoutParams;->height:I
+    if-eq v8, v4, :d_t
+    iput v4, v3, Landroid/view/ViewGroup$LayoutParams;->height:I
+    invoke-virtual {v2, v3}, Landroid/view/View;->setLayoutParams(Landroid/view/ViewGroup$LayoutParams;)V
     :d_t
     const v1, %(FAV)s
     invoke-virtual {p0, v1}, Landroid/view/View;->findViewById(I)Landroid/view/View;
