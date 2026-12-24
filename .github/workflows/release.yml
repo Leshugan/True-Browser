@@ -41,9 +41,22 @@ jobs:
       - name: Download its files
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
+          set -e
           mkdir dl
-          gh run download "${{ steps.find.outputs.run }}" -R "${{ github.repository }}" -D dl
+          gh api "repos/$REPO/actions/runs/${{ steps.find.outputs.run }}/artifacts" \
+            --jq '.artifacts[] | select(.expired == false) | [.id, .name] | @tsv' > list.tsv
+          while IFS=$'\t' read -r id name; do
+            case "$name" in report.txt|*.log) continue;; esac
+            # an artifact stored as a plain file (name has an extension) or a zip archive of files (name has none)
+            curl -sfL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/actions/artifacts/$id/zip" -o "dl/$name.part"
+            case "$name" in
+              *.*) mv "dl/$name.part" "dl/$name" ;;
+              *)   mkdir -p "dl/$name"; unzip -q -o "dl/$name.part" -d "dl/$name"; rm "dl/$name.part" ;;
+            esac
+          done < list.tsv
           find dl -type f ! -name 'report.txt' ! -name '*.log' > files.txt
           [ -s files.txt ] || { echo "No files to publish"; exit 1; }
           cat files.txt
